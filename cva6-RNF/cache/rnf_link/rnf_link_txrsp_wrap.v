@@ -55,17 +55,6 @@ module rnf_link_txrsp_wrap `RNF_PARAM
         mshr_txrsp_bypass_dbid_s1,
         mshr_txrsp_bypass_tracetag_s1,
 
-        qos_txrsp_retryack_valid_s1,
-        qos_txrsp_retryack_qos_s1,
-        qos_txrsp_retryack_tgtid_s1,
-        qos_txrsp_retryack_txnid_s1,
-        qos_txrsp_retryack_pcrdtype_s1,
-        qos_txrsp_retryack_tracetag_s1,
-        qos_txrsp_pcrdgnt_valid_s2,
-        qos_txrsp_pcrdgnt_qos_s2,
-        qos_txrsp_pcrdgnt_tgtid_s2,
-        qos_txrsp_pcrdgnt_pcrdtype_s2,
-
         mshr_txrsp_valid_sx1_q,
         mshr_txrsp_qos_sx1,
         mshr_txrsp_tgtid_sx1,
@@ -79,9 +68,6 @@ module rnf_link_txrsp_wrap `RNF_PARAM
         txrspflitv,
         txrspflit,
         txrspflitpend,
-
-        txrsp_mshr_retryack_won_s1,
-        txrsp_mshr_pcrdgnt_won_s2,
 
         txrsp_mshr_won_sx1,
         txrsp_mshr_bypass_won_s1,
@@ -108,17 +94,6 @@ module rnf_link_txrsp_wrap `RNF_PARAM
     input wire [`CHIE_RSP_FLIT_DBID_WIDTH-1:0]     mshr_txrsp_bypass_dbid_s1;
     input wire [`CHIE_RSP_FLIT_TRACETAG_WIDTH-1:0] mshr_txrsp_bypass_tracetag_s1;
 
-    input wire                                     qos_txrsp_retryack_valid_s1;
-    input wire [`CHIE_RSP_FLIT_QOS_WIDTH-1:0]      qos_txrsp_retryack_qos_s1;
-    input wire [`CHIE_RSP_FLIT_TGTID_WIDTH-1:0]    qos_txrsp_retryack_tgtid_s1;
-    input wire [`CHIE_RSP_FLIT_TXNID_WIDTH-1:0]    qos_txrsp_retryack_txnid_s1;
-    input wire [`CHIE_RSP_FLIT_PCRDTYPE_WIDTH-1:0] qos_txrsp_retryack_pcrdtype_s1;
-    input wire [`CHIE_RSP_FLIT_TRACETAG_WIDTH-1:0] qos_txrsp_retryack_tracetag_s1;
-    input wire                                     qos_txrsp_pcrdgnt_valid_s2;
-    input wire [`CHIE_RSP_FLIT_QOS_WIDTH-1:0]      qos_txrsp_pcrdgnt_qos_s2;
-    input wire [`CHIE_RSP_FLIT_TGTID_WIDTH-1:0]    qos_txrsp_pcrdgnt_tgtid_s2;
-    input wire [`CHIE_RSP_FLIT_PCRDTYPE_WIDTH-1:0] qos_txrsp_pcrdgnt_pcrdtype_s2;
-
     input wire                                     mshr_txrsp_valid_sx1_q;
     input wire [`CHIE_RSP_FLIT_QOS_WIDTH-1:0]      mshr_txrsp_qos_sx1;
     input wire [`CHIE_RSP_FLIT_TGTID_WIDTH-1:0]    mshr_txrsp_tgtid_sx1;
@@ -133,9 +108,6 @@ module rnf_link_txrsp_wrap `RNF_PARAM
     output reg  [`CHIE_RSP_FLIT_RANGE]             txrspflit;
     output wire                                    txrspflitpend;
 
-    output wire                                    txrsp_mshr_retryack_won_s1;
-    output wire                                    txrsp_mshr_pcrdgnt_won_s2;
-
     output wire                                    txrsp_mshr_won_sx1;
     output wire                                    txrsp_mshr_bypass_won_s1;
 
@@ -148,14 +120,13 @@ module rnf_link_txrsp_wrap `RNF_PARAM
     //internal reg signals
     reg [`RNF_LCRD_RSP_CNT_WIDTH-1:0]            txrsp_crd_cnt_q;
     reg [`CHIE_RSP_FLIT_RANGE]                     txrspflit_bypass_s1;
-    reg [`CHIE_RSP_FLIT_RANGE]                     txrspflit_retyack_s1;
-    reg [`CHIE_RSP_FLIT_RANGE]                     txrspflit_pcrdgnt_s2;
     reg [`CHIE_RSP_FLIT_RANGE]                     txrspflit_mshr_sx1;
     reg [`RNF_LCRD_RSP_CNT_WIDTH-1:0]            rsp_crd_cnt_ns_s0;
 
     //internal wire signals
     wire                                           txrsp_crd_avail_s1;
     wire                                           txrsp_busy_sx;
+    wire                                           txrsp_return_credits;
     wire                                           txrspcrdv_s0;
     wire                                           txrsp_req_s0;
     wire                                           txrspflitv_s0;
@@ -180,6 +151,7 @@ module rnf_link_txrsp_wrap `RNF_PARAM
 
     assign txrsp_crd_avail_s1          = (txrsp_lcrdv | rsp_crd_cnt_not_zero_sx);
     assign txrsp_busy_sx               = ~txrsp_crd_avail_s1 || ~tx_ready;
+    assign txrsp_return_credits        = txrsp_crd_avail_s1 && ~tx_ready;
 
 
     assign txrsp_cache_crd_avail       = txrsp_crd_avail_s1;
@@ -189,26 +161,13 @@ module rnf_link_txrsp_wrap `RNF_PARAM
     assign txrsp_mshr_bypass_won_s1       = mshr_txrsp_bypass_valid_s1 &
            ~txrsp_busy_sx;
 
-    assign txrsp_mshr_retryack_won_s1 = (qos_txrsp_retryack_valid_s1) &
-           (~mshr_txrsp_bypass_valid_s1) &
-           ~txrsp_busy_sx;
-
-    assign txrsp_mshr_pcrdgnt_won_s2  = (qos_txrsp_pcrdgnt_valid_s2) &
-           (~qos_txrsp_retryack_valid_s1) &
-           (~mshr_txrsp_bypass_valid_s1) &
-           ~txrsp_busy_sx;
-
     assign txrsp_mshr_won_sx1         = (mshr_txrsp_valid_sx1_q) &
-           (~qos_txrsp_pcrdgnt_valid_s2) &
-           (~qos_txrsp_retryack_valid_s1) &
            (~mshr_txrsp_bypass_valid_s1) &
            ~txrsp_busy_sx;
 
     assign txrspcrdv_s0               = txrsp_lcrdv;
     assign txrsp_crd_cnt_inc_sx       = txrspcrdv_s0;
     assign txrsp_req_s0               = (mshr_txrsp_bypass_valid_s1      |
-                                         qos_txrsp_retryack_valid_s1 |
-                                         qos_txrsp_pcrdgnt_valid_s2  |
                                          mshr_txrsp_valid_sx1_q);
 
     //arbitration
@@ -229,39 +188,6 @@ module rnf_link_txrsp_wrap `RNF_PARAM
         txrspflit_bypass_s1[`CHIE_RSP_FLIT_TAGOP_RANGE]         = {`CHIE_RSP_FLIT_TAGOP_WIDTH{1'b0}};
         txrspflit_bypass_s1[`CHIE_RSP_FLIT_TRACETAG_RANGE]      = mshr_txrsp_bypass_tracetag_s1;
     end
-    always @*begin
-        //RetryAck wrap
-        txrspflit_retyack_s1[`CHIE_RSP_FLIT_QOS_RANGE]      = qos_txrsp_retryack_qos_s1;
-        txrspflit_retyack_s1[`CHIE_RSP_FLIT_TGTID_RANGE]    = qos_txrsp_retryack_tgtid_s1;
-        txrspflit_retyack_s1[`CHIE_RSP_FLIT_SRCID_RANGE]    = RNF_NID;
-        txrspflit_retyack_s1[`CHIE_RSP_FLIT_TXNID_RANGE]    = qos_txrsp_retryack_txnid_s1;
-        txrspflit_retyack_s1[`CHIE_RSP_FLIT_OPCODE_RANGE]   = `CHIE_RETRYACK;
-        txrspflit_retyack_s1[`CHIE_RSP_FLIT_RESPERR_RANGE]  = {`CHIE_RSP_FLIT_RESPERR_WIDTH{1'b0}};
-        txrspflit_retyack_s1[`CHIE_RSP_FLIT_RESP_RANGE]     = {`CHIE_RSP_FLIT_RESP_WIDTH{1'b0}};
-        txrspflit_retyack_s1[`CHIE_RSP_FLIT_FWDSTATE_RANGE] = {`CHIE_RSP_FLIT_FWDSTATE_WIDTH{1'b0}};
-        txrspflit_retyack_s1[`CHIE_RSP_FLIT_CBUSY_RANGE]    = {`CHIE_RSP_FLIT_CBUSY_WIDTH{1'b0}};
-        txrspflit_retyack_s1[`CHIE_RSP_FLIT_DBID_RANGE]     = {`CHIE_RSP_FLIT_DBID_WIDTH{1'b0}};
-        txrspflit_retyack_s1[`CHIE_RSP_FLIT_PCRDTYPE_RANGE] = qos_txrsp_retryack_pcrdtype_s1;
-        txrspflit_retyack_s1[`CHIE_RSP_FLIT_TAGOP_RANGE]    = {`CHIE_RSP_FLIT_TAGOP_WIDTH{1'b0}};
-        txrspflit_retyack_s1[`CHIE_RSP_FLIT_TRACETAG_RANGE] = qos_txrsp_retryack_tracetag_s1;
-    end
-
-    always @*begin
-        //PCrdGrant wrap
-        txrspflit_pcrdgnt_s2[`CHIE_RSP_FLIT_QOS_RANGE]      = qos_txrsp_pcrdgnt_qos_s2;
-        txrspflit_pcrdgnt_s2[`CHIE_RSP_FLIT_TGTID_RANGE]    = qos_txrsp_pcrdgnt_tgtid_s2;
-        txrspflit_pcrdgnt_s2[`CHIE_RSP_FLIT_SRCID_RANGE]    = RNF_NID;
-        txrspflit_pcrdgnt_s2[`CHIE_RSP_FLIT_TXNID_RANGE]    = {`CHIE_RSP_FLIT_TXNID_WIDTH{1'b0}};
-        txrspflit_pcrdgnt_s2[`CHIE_RSP_FLIT_OPCODE_RANGE]   = `CHIE_PCRDGRANT;
-        txrspflit_pcrdgnt_s2[`CHIE_RSP_FLIT_RESPERR_RANGE]  = {`CHIE_RSP_FLIT_RESPERR_WIDTH{1'b0}};
-        txrspflit_pcrdgnt_s2[`CHIE_RSP_FLIT_RESP_RANGE]     = {`CHIE_RSP_FLIT_RESP_WIDTH{1'b0}};
-        txrspflit_pcrdgnt_s2[`CHIE_RSP_FLIT_FWDSTATE_RANGE] = {`CHIE_RSP_FLIT_FWDSTATE_WIDTH{1'b0}};
-        txrspflit_pcrdgnt_s2[`CHIE_RSP_FLIT_CBUSY_RANGE]    = {`CHIE_RSP_FLIT_CBUSY_WIDTH{1'b0}};
-        txrspflit_pcrdgnt_s2[`CHIE_RSP_FLIT_DBID_RANGE]     = {`CHIE_RSP_FLIT_DBID_WIDTH{1'b0}};
-        txrspflit_pcrdgnt_s2[`CHIE_RSP_FLIT_PCRDTYPE_RANGE] = qos_txrsp_pcrdgnt_pcrdtype_s2;
-        txrspflit_pcrdgnt_s2[`CHIE_RSP_FLIT_TAGOP_RANGE]    = {`CHIE_RSP_FLIT_TAGOP_WIDTH{1'b0}};
-        txrspflit_pcrdgnt_s2[`CHIE_RSP_FLIT_TRACETAG_RANGE] = {`CHIE_RSP_FLIT_TRACETAG_WIDTH{1'b0}};
-    end
 
     always @*begin
         //MSHR txrspflit wrap
@@ -281,12 +207,11 @@ module rnf_link_txrsp_wrap `RNF_PARAM
     end
 
     assign txrspflit_s0 = ({`CHIE_RSP_FLIT_WIDTH{txrsp_mshr_bypass_won_s1      }} & txrspflit_bypass_s1     ) |
-           ({`CHIE_RSP_FLIT_WIDTH{txrsp_mshr_retryack_won_s1}} & txrspflit_retyack_s1) |
-           ({`CHIE_RSP_FLIT_WIDTH{txrsp_mshr_pcrdgnt_won_s2 }} & txrspflit_pcrdgnt_s2) |
-           ({`CHIE_RSP_FLIT_WIDTH{txrsp_mshr_won_sx1        }} & txrspflit_mshr_sx1  ) ;
+           ({`CHIE_RSP_FLIT_WIDTH{txrsp_mshr_won_sx1        }} & txrspflit_mshr_sx1  ) |
+           ({`CHIE_RSP_FLIT_WIDTH{txrsp_return_credits      }} & {`CHIE_RSP_FLIT_WIDTH{1'b0}}  );
 
     assign rsp_crd_cnt_s1          = txrsp_crd_cnt_q;
-    assign txrspflitv_s0           = txrsp_req_s0 & ~txrsp_busy_sx;
+    assign txrspflitv_s0           = (txrsp_req_s0 & ~txrsp_busy_sx) || txrsp_return_credits;
     assign txrsp_crd_cnt_dec_sx    = txrspflitv_s0 & txrsp_crd_avail_s1; //lcrd - 1
 
     assign txrspflitpend = 1'b1;

@@ -96,6 +96,9 @@ module request_register `RNF_PARAM (
     output reg                                              req_datasepresp_received,
     
     output reg                                              snp_match_found,
+    output reg                                              rr_full,
+    output wire                                             rr_empty,       // no request outstanding
+    output reg                                              get_req_ready,
 
     input wire                                               txreq_enc_won
 
@@ -104,7 +107,7 @@ module request_register `RNF_PARAM (
 localparam registersize = `L15_NUM_THREADS*2+2+1;
 localparam idxWidth = $clog2(registersize);
 // txreq 
-reg                                         txreq_valid_r[registersize-1:0];
+reg [registersize-1:0]                      txreq_valid_r;
 reg [`CHIE_REQ_FLIT_QOS_WIDTH-1:0]          txreq_qos_r[registersize-1:0];
 reg [`CHIE_REQ_FLIT_TXNID_WIDTH-1:0]        txreq_txnid_r[registersize-1:0];
 reg [`CHIE_REQ_FLIT_RETURNNID_WIDTH-1:0]    txreq_returnnid_r[registersize-1:0];
@@ -203,6 +206,7 @@ begin
         req_icache <= 'b0;
         req_respsepdata_received <= 'b0;
         req_datasepresp_received <= 'b0;
+        get_req_ready <= 1'b0;
             
 
    end
@@ -240,34 +244,39 @@ begin
             txreq_datasepresp_received_r[evict_idx] <= 'b0;
         end 
 
-        if (get_request && req_found) begin
-            req_valid <= txreq_valid_r[req_idx];
-            req_qos <= txreq_qos_r[req_idx];
-            req_txnid <= txreq_txnid_r[req_idx];
-            req_returnnid <= txreq_returnnid_r[req_idx];
-            req_returntxnid <= txreq_returntxnid_r[req_idx];
-            req_opcode <= txreq_opcode_r[req_idx];
-            req_size <= txreq_size_r[req_idx];
-            req_addr <= txreq_addr_r[req_idx];
-            req_snpattr <= txreq_snpattr_r[req_idx];
-            req_tgtid <= txreq_tgtid_r[req_idx];
-            req_srcid <= txreq_srcid_r[req_idx];
-            req_likelyshared <= txreq_likelyshared_r[req_idx];
-            req_ns <= txreq_ns_r[req_idx];
-            req_allowretry <= txreq_allowretry_r[req_idx];
-            req_order <= txreq_order_r[req_idx];
-            req_pcrdtype <= txreq_pcrdtype_r[req_idx];
-            req_memattr <= txreq_memattr_r[req_idx];
-            req_tracetag <= txreq_tracetag_r[req_idx];
-            req_exclusive <= txreq_exclusive_r[req_idx];
-            req_endian <= txreq_endian_r[req_idx];
-            req_lpid <= txreq_lpid_r[req_idx];
-            req_expcompack <= txreq_expcompack_r[req_idx];
-            req_data <= txreq_amo_data_r[req_idx];
-            req_be <= txreq_amo_be_r[req_idx];
-            req_icache <= txreq_icache_r[req_idx];
-            req_respsepdata_received <= txreq_respsepdata_received_r[req_idx];
-            req_datasepresp_received <= txreq_datasepresp_received_r[req_idx];
+        if (get_request) begin
+            if (req_found) begin
+                req_valid <= txreq_valid_r[req_idx];
+                req_qos <= txreq_qos_r[req_idx];
+                req_txnid <= txreq_txnid_r[req_idx];
+                req_returnnid <= txreq_returnnid_r[req_idx];
+                req_returntxnid <= txreq_returntxnid_r[req_idx];
+                req_opcode <= txreq_opcode_r[req_idx];
+                req_size <= txreq_size_r[req_idx];
+                req_addr <= txreq_addr_r[req_idx];
+                req_snpattr <= txreq_snpattr_r[req_idx];
+                req_tgtid <= txreq_tgtid_r[req_idx];
+                req_srcid <= txreq_srcid_r[req_idx];
+                req_likelyshared <= txreq_likelyshared_r[req_idx];
+                req_ns <= txreq_ns_r[req_idx];
+                req_allowretry <= txreq_allowretry_r[req_idx];
+                req_order <= txreq_order_r[req_idx];
+                req_pcrdtype <= txreq_pcrdtype_r[req_idx];
+                req_memattr <= txreq_memattr_r[req_idx];
+                req_tracetag <= txreq_tracetag_r[req_idx];
+                req_exclusive <= txreq_exclusive_r[req_idx];
+                req_endian <= txreq_endian_r[req_idx];
+                req_lpid <= txreq_lpid_r[req_idx];
+                req_expcompack <= txreq_expcompack_r[req_idx];
+                req_data <= txreq_amo_data_r[req_idx];
+                req_be <= txreq_amo_be_r[req_idx];
+                req_icache <= txreq_icache_r[req_idx];
+                req_respsepdata_received <= txreq_respsepdata_received_r[req_idx];
+                req_datasepresp_received <= txreq_datasepresp_received_r[req_idx];
+            end else begin
+                req_valid <= 1'b0;
+            end
+            get_req_ready <= 1'b1;
         end else if (match_found) begin
             req_valid <= txreq_valid_r[match_idx];
             req_qos <= txreq_qos_r[match_idx];
@@ -296,6 +305,7 @@ begin
             req_icache <= txreq_icache_r[match_idx];
             req_respsepdata_received <= txreq_respsepdata_received_r[match_idx];
             req_datasepresp_received <= txreq_datasepresp_received_r[match_idx];
+            get_req_ready <= 1'b0;
         end else begin
             req_valid <= 'b0;
             req_qos <= 'b0;
@@ -324,6 +334,7 @@ begin
             req_icache <= 'b0;
             req_respsepdata_received <= 'b0;
             req_datasepresp_received <= 'b0;
+            get_req_ready <= 1'b0;
         end
         
         if (allocated) begin
@@ -390,7 +401,8 @@ begin
    end
 end
 
-
+assign rr_full = &txreq_valid_r;
+assign rr_empty = ~|txreq_valid_r;
 
 always @ (*)
 begin
@@ -452,7 +464,8 @@ always @ (*) begin : check_addr_match
     for ( int i = 0; i<registersize; i=i+1 ) begin
         if (check_snp_match) begin
             if (txreq_valid_r[i] == 1'b1 && txreq_opcode_r[i] == `CHIE_WRITEBACKFULL && 
-                txreq_addr_r[i][`CHIE_REQ_FLIT_ADDR_WIDTH-1:6] == snp_addr[`CHIE_SNP_FLIT_ADDR_WIDTH-1:3] && match_found == 1'b0) begin
+                txreq_addr_r[i][`CHIE_REQ_FLIT_ADDR_WIDTH-1:6] == snp_addr[`CHIE_SNP_FLIT_ADDR_WIDTH-1:3] &&
+                |txreq_amo_be_r[i] && match_found == 1'b0) begin
                 match_idx = i[$clog2(registersize)-1:0];
                 match_found = 1'b1; 
             end

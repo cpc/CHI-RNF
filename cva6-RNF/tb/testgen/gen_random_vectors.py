@@ -132,7 +132,13 @@ def gen_vector(rng, n_steps, p_snoop):
         # Independent snoop injection -- models an unrelated agent on the
         # interconnect, so it may land at any point including mid-tx.
         if rng.random() < p_snoop:
-            lines.append((step, rng.choice(SNOOPS)))
+            snp = rng.choice(SNOOPS)
+            # RetToSrc: chosen per snoop where the matched alphabet has an
+            # RTS form of that opcode (the _from_<state> suffix is only a
+            # model label; the TB sets RetToSrc=1 for every variant).
+            if RTS_FORMS.get(snp) and rng.random() < 0.5:
+                snp = rng.choice(RTS_FORMS[snp])
+            lines.append((step, snp))
             step += 1
             continue
 
@@ -145,10 +151,47 @@ def gen_vector(rng, n_steps, p_snoop):
         # Reply to it.  Occasionally skip, which exercises the TB's
         # program_default_for_sw fallback -- a real constrained-random
         # environment would have the same gap.
-        if rng.random() < 0.85:
-            lines.append((step, rng.choice(RESP_FOR[op_class(op)])))
+        resp = RESP_FOR[op_class(op)] + RESP_EXTRA.get(op, [])
+        if resp and rng.random() < 0.85:
+            lines.append((step, rng.choice(resp)))
             step += 1
     return lines
+
+
+# ── --match-dir: alphabet taken from a directed vector set ─────────────
+# The hard-coded lists above track the August model.  --match-dir DIR
+# instead makes the random alphabet exactly the set of DRIVE event types
+# found in DIR: unknown-to-DIR events are dropped from every list, and
+# events of DIR this generator did not know are added where their class
+# is clear (op-specific responses, RetToSrc snoop forms).  A response list
+# that ends up empty means the model completes that class without a
+# DRIVE event, so random sends none either.
+RESP_EXTRA = {}     # op -> extra legal responses (e.g. UC for ReadClean)
+RTS_FORMS = {}      # snoop -> its RetToSrc variants in the matched alphabet
+
+def match_alphabet(vec_dir):
+    import glob
+    want = set()
+    for p in glob.glob(os.path.join(vec_dir, "*.txt")):
+        if os.path.basename(p) == "manifest.txt":
+            continue
+        for ln in open(p):
+            f = ln.split("|")
+            if len(f) > 2 and f[1].strip() == "DRIVE":
+                want.add(f[2].strip())
+    for lst in (READ_OPS, WRITE_OPS, ATOMIC_OPS, DATALESS_OPS, SW_OPS, SNOOPS):
+        lst[:] = [e for e in lst if e in want]
+    for k in RESP_FOR:
+        RESP_FOR[k] = [e for e in RESP_FOR[k] if e in want]
+    if "Env_CompData_UC_for_ReadClean" in want and "SW_enqueue_ReadClean" in SW_OPS:
+        RESP_EXTRA["SW_enqueue_ReadClean"] = ["Env_CompData_UC_for_ReadClean"]
+    for s in SNOOPS:
+        forms = sorted(e for e in want if e.startswith(s + "_RTS"))
+        if forms:
+            RTS_FORMS[s] = forms
+    known = set(SW_OPS) | set(SNOOPS) | {e for v in RESP_FOR.values() for e in v} \
+        | {e for v in RESP_EXTRA.values() for e in v} | {e for v in RTS_FORMS.values() for e in v}
+    return want, known
 
 
 def write_vector(path, idx, seed, lines):
@@ -179,9 +222,19 @@ def main():
                          "emits (Evict, CleanUnique, WriteBackFull, "
                          "WriteCleanFull, Env_Comp_for_Evict).  Off by "
                          "default so the comparison is alphabet-matched.")
+    ap.add_argument("--match-dir", default=None,
+                    help="take the alphabet from the DRIVE events of this "
+                         "directed vector directory (overrides the "
+                         "hard-coded exclusion list)")
     args = ap.parse_args()
 
-    if not args.full_alphabet:
+    if args.match_dir:
+        want, known = match_alphabet(args.match_dir)
+        if want != known:
+            raise SystemExit("alphabet mismatch vs %s: missing %s, extra %s"
+                             % (args.match_dir, sorted(want - known), sorted(known - want)))
+        print("alphabet matched to %s: %d event types" % (args.match_dir, len(want)))
+    elif not args.full_alphabet:
         for lst in (READ_OPS, WRITE_OPS, ATOMIC_OPS, DATALESS_OPS, SW_OPS, SNOOPS):
             lst[:] = [e for e in lst if e not in DIRECTED_EXCLUDED]
         for k in RESP_FOR:

@@ -320,17 +320,6 @@ constant CHIE_DAT_FLIT_WIDTH : integer := CHIE_DAT_FLIT_QOS_WIDTH
                                             +CHIE_SNP_FLIT_TRACETAG_WIDTH
                                             +CHIE_SNP_FLIT_TGTID_WIDTH;
 
-  constant CHIE_SNP_FLIT_WIDTH : integer := CHIE_SNP_FLIT_QOS_WIDTH
-                                            +CHIE_SNP_FLIT_SRCID_WIDTH
-                                            +CHIE_SNP_FLIT_TXNID_WIDTH
-                                            +CHIE_SNP_FLIT_FWDNID_WIDTH
-                                            +CHIE_SNP_FLIT_FWDTXNID_WIDTH
-                                            +CHIE_SNP_FLIT_OPCODE_WIDTH
-                                            +CHIE_SNP_FLIT_ADDR_WIDTH
-                                            +CHIE_SNP_FLIT_NS_WIDTH
-                                            +CHIE_SNP_FLIT_DONOTGOTOSD_WIDTH
-                                            +CHIE_SNP_FLIT_RETTOSRC_WIDTH
-                                            +CHIE_SNP_FLIT_TRACETAG_WIDTH;
 
   constant CHIE_SNP_FLIT_QOS_HI : integer := CHIE_SNP_FLIT_QOS_WIDTH-1;
   constant CHIE_SNP_FLIT_SRCID_HI : integer := CHIE_SNP_FLIT_QOS_HI + CHIE_SNP_FLIT_SRCID_WIDTH;

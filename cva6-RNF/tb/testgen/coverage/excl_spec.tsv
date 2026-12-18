@@ -1,0 +1,174 @@
+# Code-coverage exclusions for the RN-F, see README.md (section 4).
+# Derived for the current RTL from the categories of
+# tb/testgen/coverage_exclude.do, whose line numbers do not match this RTL.
+# The line numbers below are for the RTL of the commit that holds this file;
+# after RTL edits, carry them over by matching the text line for line, and
+# drop or add ranges where code was removed or added.
+#
+# Applied by cov_union.py --excl (item level), with a safety rule: an item
+# is excluded only if it is UNCOVERED in the coverage being reported, so a
+# covered item is never removed (covered items in a range are reported).
+#
+# class A = dead by construction in this RTL + CVA6 (reason cites the tie-off)
+# class B = configuration: reachable in principle, no agent drives it in either
+#           testbench
+#
+# class	file	lines	reason
+A	rnf_pipeline.v	380	snoop I-cache inval: rx_control.sv:1958 hard-wires MSG_CACHE_TYPE_DATA on every snoop (ICACHE_INVAL_2 state)
+A	rnf_pipeline.v	531-534	snoop I-cache inval: icache arm of MSG_TYPE_STORE_FWD (rx_control.sv:1958)
+A	rnf_pipeline.v	552-555	snoop I-cache inval: icache arm of MSG_TYPE_INV_FWD (rx_control.sv:1958)
+A	rnf_pipeline.v	574-577	snoop I-cache inval: icache arm of MSG_TYPE_LOAD_FWD (rx_control.sv:1958)
+A	rnf_pipeline.v	1092	snoop I-cache inval: NORMAL -> ICACHE_INVAL_2 transition
+A	rnf_pipeline.v	1137-1139	snoop I-cache inval: ICACHE_INVAL_2 fetch state
+A	rnf_pipeline.v	1687-1691	snoop I-cache inval: L15_REQTYPE_ICACHE_INVALIDATION decode
+A	rnf_pipeline.v	4327-4329	snoop I-cache inval: L15_CPX_GEN_ICACHE_INVALIDATION
+A	rnf_pipeline.v	4910-4913	snoop I-cache inval: L15_NOC3_GEN_ICACHE_INVAL_ACK
+A	rnf_pipeline.v	705	IFILL self-invalidation: wt_l15_adapter.sv:121 ties l15_invalidate_cacheline to 0
+A	rnf_pipeline.v	1697-1698	IFILL self-invalidation: L15_REQTYPE_ICACHE_SELF_INVALIDATION decode (same tie-off)
+A	rnf_pipeline.v	693	prefetch: wt_l15_adapter.sv:120 ties l15_prefetch to 0
+A	rnf_pipeline.v	659-660	prefetch: ACK_PREFETCH predecode (no prefetch issued)
+A	rnf_pipeline.v	1331-1333	prefetch: L15_REQTYPE_LOAD_PREFETCH decode
+A	rnf_pipeline.v	1928	prefetch: L15_REQTYPE_ACK_PREFETCH decode
+A	rnf_pipeline.v	4361-4369	prefetch: CPX_GEN_LD_RESPONSE_BOGUS_DATA(_IF_TAGCHECK_MES), used only by prefetch arms
+A	rnf_pipeline.v	810-811	SPARC CAS: L15_AMO_OP_CAS1 (CVA6 has no CAS; adapter emits LOAD/IMISS/STORE/ATOMIC only)
+A	rnf_pipeline.v	815	SPARC CAS: L15_AMO_OP_CAS2
+A	rnf_pipeline.v	825-835	SPARC-only PCX request types FP1/FP2/STREAM_LOAD/STREAM_STORE/FWD_REQ/FWD_REPLY (wt_l15_adapter.sv:158-173)
+A	rnf_pipeline.v	1622	SPARC CAS: L15_REQTYPE_CAS request pass
+A	rnf_pipeline.v	1668	SPARC CAS: CAS arm of the atomic walk
+A	rnf_pipeline.v	4709-4713	SPARC CAS: L15_NOC1_GEN_DATA_CAS_REQUEST_FROM_PCX
+A	rnf_pipeline.v	4816-4817	SPARC CAS: L15_NOC1_SOURCE_PCX_128B, used only by the CAS request
+A	req_buffer.v	234-236	SPARC CAS: CAS 16B payload
+A	req_buffer.v	423	SPARC CAS: CAS request ack
+A	rnf_pipeline.v	600-601	HMC fill: noc2 hmc_fill = MSHRID MSB, which rx_control.sv:1713/1882/1892 zero-pads
+A	rnf_pipeline.v	2036-2037	HMC fill: L15_REQTYPE_HMC_FILL decode (same)
+A	rnf_pipeline.v	3340-3345	HMC fill: L15_CSM_OP_HMC_FILL (same)
+A	txreq_encoder.v	629	AtomicLoad size 0B: RISC-V AMOs are 4 B or 8 B only (no Zabha in CVA6)
+A	txreq_encoder.v	633-634	AtomicLoad size 1B (same)
+A	txreq_encoder.v	638-639	AtomicLoad size 2B (same)
+A	txreq_encoder.v	653-664	AtomicLoad sizes 16B/32B/64B (same)
+A	rx_control.sv	1659	AtomicLoad size 2B (same)
+A	rx_control.sv	1665	AtomicLoad size 16B (same)
+A	rx_control.sv	1667	AtomicLoad size 32B (same)
+B	rnf_pipeline.v	687	config-register access (address/ASI mapped; no agent or software uses it)
+B	rnf_pipeline.v	689	diag data access (no diag agent)
+B	rnf_pipeline.v	691	HMC diag access (no diag agent)
+B	rnf_pipeline.v	712	config-register store
+B	rnf_pipeline.v	714	diag data store
+B	rnf_pipeline.v	718	HMC diag store
+B	rnf_pipeline.v	720	HMC flush
+B	rnf_pipeline.v	1362-1364	L15_REQTYPE_DIAG_LOAD decode
+B	rnf_pipeline.v	1487-1489	L15_REQTYPE_DIAG_STORE decode
+B	rnf_pipeline.v	2022-2024	L15_REQTYPE_LOAD_CONFIG_REG decode
+B	rnf_pipeline.v	2029-2031	L15_REQTYPE_WRITE_CONFIG_REG decode
+B	rnf_pipeline.v	2043-2045	L15_REQTYPE_HMC_DIAG_LOAD decode
+B	rnf_pipeline.v	2050-2052	L15_REQTYPE_HMC_DIAG_STORE decode
+B	rnf_pipeline.v	2057-2059	L15_REQTYPE_HMC_FLUSH decode
+B	rnf_pipeline.v	3055-3058	L15_DCACHE_DIAG_READ
+B	rnf_pipeline.v	3062-3066	L15_DCACHE_DIAG_WRITE
+B	rnf_pipeline.v	3100-3102	L15_DCACHE_SOURCE_PCX_DIAG
+B	rnf_pipeline.v	3349-3353	L15_CSM_OP_HMC_DIAG_STORE
+B	rnf_pipeline.v	3357-3360	L15_CSM_OP_HMC_DIAG_LOAD
+B	rnf_pipeline.v	3364-3367	L15_CSM_OP_HMC_FLUSH
+B	rnf_pipeline.v	3440-3442	L15_CONFIG_LOAD
+B	rnf_pipeline.v	3446-3449	L15_CONFIG_WRITE
+B	rnf_pipeline.v	4444-4446	CPX_GEN_LOAD_CONFIG_REG_RESPONSE
+B	rnf_pipeline.v	4451-4453	CPX_GEN_LD_RESPONSE_FROM_DCACHE (diag load only)
+B	rnf_pipeline.v	4458-4460	CPX_GEN_LD_RESPONSE_FROM_CSM (HMC diag load only)
+B	rnf_pipeline.v	4592	CPX_SOURCE_CONFIG_REGS
+B	rnf_pipeline.v	4596-4597	CPX_SOURCE_CSM
+B	rnf_pipeline.v	666	interrupts: noc2 MSG_TYPE_INTERRUPT (no interrupt controller in either TB)
+B	rnf_pipeline.v	821-822	interrupts: PCX_REQTYPE_INTERRUPT
+B	rnf_pipeline.v	1385-1389	interrupts: WRITETHROUGH to the interrupt vector (int_vec_dis)
+B	rnf_pipeline.v	2000-2001	interrupts: L15_REQTYPE_L2_INTERRUPT
+B	rnf_pipeline.v	2008-2009	interrupts: PCX_INTERRUPT broadcast
+B	rnf_pipeline.v	2013-2016	interrupts: PCX_INTERRUPT
+B	rnf_pipeline.v	4431-4432	interrupts: CPX_GEN_BROADCAST_ACK
+B	rnf_pipeline.v	4437-4439	interrupts: CPX_GEN_INTERRUPT
+B	rnf_pipeline.v	4789-4792	interrupts: NOC1_GEN_INTERRUPT_FWD
+# arm headers (case label / if / else line holding the branch item) of the blocks above
+A	req_buffer.v	232	arm header of excluded block at 234 (SPARC CAS)
+A	req_buffer.v	421	arm header of excluded block at 423 (SPARC CAS)
+A	request_register.sv	368	defensive guard: update_entry && !req_found -- rx_control.sv raises update_entry (1100/1128/1158) only on the path where the TxnID lookup found the entry (req_valid)
+A	request_register.sv	432	first-match guard of the evict search: a second valid entry with the same TxnID would be needed; TxnIDs of outstanding requests are unique (MSHR / write-back-buffer ids)
+A	request_register.sv	448	first-match guard of the get/update search: same as 432 (unique TxnIDs)
+A	request_register.sv	466	first-match guard of the snoop/WriteBackFull match: two valid WriteBackFull entries for one line, both still holding data; the HN-F serialises same-line requests, so the first CopyBackWrData drains before the line can be refilled and walked again
+A	rnf_pipeline.v	379	arm header of excluded block at 380 (snoop I-cache inval)
+A	rnf_pipeline.v	528	arm header of excluded block at 531 (snoop I-cache inval)
+A	rnf_pipeline.v	549	arm header of excluded block at 552 (snoop I-cache inval)
+A	rnf_pipeline.v	571	arm header of excluded block at 574 (snoop I-cache inval)
+A	rnf_pipeline.v	598	arm header of excluded block at 600 (HMC fill)
+A	rnf_pipeline.v	657	arm header of excluded block at 659 (prefetch)
+B	rnf_pipeline.v	664	arm header of excluded block at 666 (interrupts)
+B	rnf_pipeline.v	686	arm header of excluded block at 687 (config-register access (address/ASI mapped; no agent or software uses it))
+B	rnf_pipeline.v	688	arm header of excluded block at 689 (diag data access (no diag agent))
+B	rnf_pipeline.v	690	arm header of excluded block at 691 (HMC diag access (no diag agent))
+A	rnf_pipeline.v	692	arm header of excluded block at 693 (prefetch)
+A	rnf_pipeline.v	704	arm header of excluded block at 705 (IFILL self-invalidation)
+B	rnf_pipeline.v	711	arm header of excluded block at 712 (config-register store)
+B	rnf_pipeline.v	713	arm header of excluded block at 714 (diag data store)
+B	rnf_pipeline.v	717	arm header of excluded block at 718 (HMC diag store)
+B	rnf_pipeline.v	719	arm header of excluded block at 720 (HMC flush)
+A	rnf_pipeline.v	808	arm header of excluded block at 810 (SPARC CAS)
+A	rnf_pipeline.v	813	arm header of excluded block at 815 (SPARC CAS)
+B	rnf_pipeline.v	819	arm header of excluded block at 821 (interrupts)
+A	rnf_pipeline.v	824	arm header of excluded block at 825 (SPARC-only PCX request types FP1/FP2/STREAM_LOAD/STREAM_STORE/FWD_REQ/FWD_REPLY (wt_l15_adapter.sv)
+A	rnf_pipeline.v	1091	arm header of excluded block at 1092 (snoop I-cache inval)
+A	rnf_pipeline.v	1135	arm header of excluded block at 1137 (snoop I-cache inval)
+B	rnf_pipeline.v	1360	arm header of excluded block at 1362 (L15_REQTYPE_DIAG_LOAD decode)
+B	rnf_pipeline.v	1484	arm header of excluded block at 1487 (L15_REQTYPE_DIAG_STORE decode)
+A	rnf_pipeline.v	1621	arm header of excluded block at 1622 (SPARC CAS)
+A	rnf_pipeline.v	1667	arm header of excluded block at 1668 (SPARC CAS)
+A	rnf_pipeline.v	1684	arm header of excluded block at 1687 (snoop I-cache inval)
+A	rnf_pipeline.v	1695	arm header of excluded block at 1697 (IFILL self-invalidation)
+A	rnf_pipeline.v	1926	arm header of excluded block at 1928 (prefetch)
+B	rnf_pipeline.v	1998	arm header of excluded block at 2000 (interrupts)
+B	rnf_pipeline.v	2006	arm header of excluded block at 2008 (interrupts)
+B	rnf_pipeline.v	2011	arm header of excluded block at 2013 (interrupts)
+B	rnf_pipeline.v	2020	arm header of excluded block at 2022 (L15_REQTYPE_LOAD_CONFIG_REG decode)
+B	rnf_pipeline.v	2027	arm header of excluded block at 2029 (L15_REQTYPE_WRITE_CONFIG_REG decode)
+A	rnf_pipeline.v	2034	arm header of excluded block at 2036 (HMC fill)
+B	rnf_pipeline.v	2041	arm header of excluded block at 2043 (L15_REQTYPE_HMC_DIAG_LOAD decode)
+B	rnf_pipeline.v	2048	arm header of excluded block at 2050 (L15_REQTYPE_HMC_DIAG_STORE decode)
+B	rnf_pipeline.v	2055	arm header of excluded block at 2057 (L15_REQTYPE_HMC_FLUSH decode)
+B	rnf_pipeline.v	3053	arm header of excluded block at 3055 (L15_DCACHE_DIAG_READ)
+B	rnf_pipeline.v	3060	arm header of excluded block at 3062 (L15_DCACHE_DIAG_WRITE)
+B	rnf_pipeline.v	3097	arm header of excluded block at 3100 (L15_DCACHE_SOURCE_PCX_DIAG)
+A	rnf_pipeline.v	3338	arm header of excluded block at 3340 (HMC fill)
+B	rnf_pipeline.v	3347	arm header of excluded block at 3349 (L15_CSM_OP_HMC_DIAG_STORE)
+B	rnf_pipeline.v	3355	arm header of excluded block at 3357 (L15_CSM_OP_HMC_DIAG_LOAD)
+B	rnf_pipeline.v	3362	arm header of excluded block at 3364 (L15_CSM_OP_HMC_FLUSH)
+B	rnf_pipeline.v	3438	arm header of excluded block at 3440 (L15_CONFIG_LOAD)
+B	rnf_pipeline.v	3444	arm header of excluded block at 3446 (L15_CONFIG_WRITE)
+A	rnf_pipeline.v	4325	arm header of excluded block at 4327 (snoop I-cache inval)
+A	rnf_pipeline.v	4359	arm header of excluded block at 4361 (prefetch)
+B	rnf_pipeline.v	4429	arm header of excluded block at 4431 (interrupts)
+B	rnf_pipeline.v	4435	arm header of excluded block at 4437 (interrupts)
+B	rnf_pipeline.v	4442	arm header of excluded block at 4444 (CPX_GEN_LOAD_CONFIG_REG_RESPONSE)
+B	rnf_pipeline.v	4448	arm header of excluded block at 4451 (CPX_GEN_LD_RESPONSE_FROM_DCACHE (diag load only))
+B	rnf_pipeline.v	4455	arm header of excluded block at 4458 (CPX_GEN_LD_RESPONSE_FROM_CSM (HMC diag load only))
+B	rnf_pipeline.v	4590	arm header of excluded block at 4592 (CPX_SOURCE_CONFIG_REGS)
+B	rnf_pipeline.v	4594	arm header of excluded block at 4596 (CPX_SOURCE_CSM)
+A	rnf_pipeline.v	4707	arm header of excluded block at 4709 (SPARC CAS)
+B	rnf_pipeline.v	4787	arm header of excluded block at 4789 (interrupts)
+A	rnf_pipeline.v	4814	arm header of excluded block at 4816 (SPARC CAS)
+A	rnf_pipeline.v	4908	arm header of excluded block at 4910 (snoop I-cache inval)
+A	rx_control.sv	1658	arm header of excluded block at 1659 (AtomicLoad size 2B (same))
+A	rx_control.sv	1664	arm header of excluded block at 1665 (AtomicLoad size 16B (same))
+A	rx_control.sv	1666	arm header of excluded block at 1667 (AtomicLoad size 32B (same))
+A	txreq_encoder.v	627	arm header of excluded block at 629 (AtomicLoad size 0B)
+A	txreq_encoder.v	631	arm header of excluded block at 633 (AtomicLoad size 1B (same))
+A	txreq_encoder.v	636	arm header of excluded block at 638 (AtomicLoad size 2B (same))
+A	txreq_encoder.v	651	arm header of excluded block at 653 (AtomicLoad sizes 16B/32B/64B (same))
+A	rnf_tx_activity.sv	64	snp_resp_sent decode: SnpRespFwded / SnpRespDataPtl / SnpRespDataFwded are never sent (no forwarding snoops, no partial snoop data; no RTL module drives these opcodes)
+A	rnf_tx_activity.sv	87-90	simulation-only checks (ifndef SYNTHESIS): $error on snoop response with no snoop outstanding / snp_cnt overflow; must never fire
+A	rnf_link_txrsp_wrap.v	215	defensive "& txrsp_crd_avail_s1" term: txrspflitv_s0 = txrsp_crd_avail_s1 && (txrsp_req_s0 || ~tx_ready) (rnf_link_txrsp_wrap.v:152-154), so txrsp_crd_avail_s1=0 never decides the expression (credit decrement)
+A	rnf_link_txrsp_wrap.v	225	defensive "& txrsp_crd_avail_s1" term: txrspflitv_s0 = txrsp_crd_avail_s1 && (txrsp_req_s0 || ~tx_ready) (rnf_link_txrsp_wrap.v:152-154), so txrsp_crd_avail_s1=0 never decides the expression (TXRSP flit register enable)
+A	rnf_link_txdat_wrap.v	228	defensive "& txdat_crd_avail_s1" term: txdatflitv_s0 = txdat_crd_avail_s1 && (txdat_req_s0 || ~tx_ready) (rnf_link_txdat_wrap.v:151-153), so txdat_crd_avail_s1=0 never decides the expression (credit decrement)
+A	rnf_link_txdat_wrap.v	238	defensive "& txdat_crd_avail_s1" term: txdatflitv_s0 = txdat_crd_avail_s1 && (txdat_req_s0 || ~tx_ready) (rnf_link_txdat_wrap.v:151-153), so txdat_crd_avail_s1=0 never decides the expression (TXDAT flit register enable)
+A	rnf_link_txdat_wrap.v	250	defensive "& txdat_crd_avail_s1" term: txdatflitv_s0 = txdat_crd_avail_s1 && (txdat_req_s0 || ~tx_ready) (rnf_link_txdat_wrap.v:151-153), so txdat_crd_avail_s1=0 never decides the expression (entry dealloc)
+A	rx_control.sv	1183-1184	CleanUnique: never issued (txreq_encoder.v:414 commented out); the WAITING_ACK RSP arm is entered only on Comp for CleanUnique/WriteNoSnpPtl (1083-1084) and WriteNoSnpPtl makes 1183 false, so its true arm (wait for CompAck) needs CleanUnique
+A	rx_control.sv	1925-1926	CleanUnique: never issued (txreq_encoder.v:414 commented out): Comp_UC -> M-state arm
+A	rx_control.sv	1719	ReadShared: never issued, ifills use ReadClean (txreq_encoder.v:321/361): ReadShared term of the ifill MSG_LENGTH select
+A	rx_control.sv	1796	ReadShared: never issued, ifills use ReadClean (txreq_encoder.v:321/361): ReadShared term; all-false arm = ifill with neither ReadClean nor ReadNoSnp (no other ifill opcode)
+A	rx_control.sv	1843	ReadShared: never issued, ifills use ReadClean (txreq_encoder.v:321/361): ReadShared term (512b path); all-false arm as at 1796
+B	rx_control.sv	1908	RetryAck arm (empty, RTL has no retry handling): neither the IP responder nor gem5 sends RetryAck to this RTL (RNF_TB_HAS_RETRYACK unset). NB the RN-F sends AllowRetry=1

@@ -19,3 +19,8 @@ __pycache__/
 
 # ── Coverage databases ───────────────────────────────────────────────
 *.ucdb
+
+# ── NorCAS comparison runs (run_random_seeds.sh, coverage/run_ip_coverage.sh) ──
+convergence_out/
+.vectors_rnf_random/
+coverage/out_ip/

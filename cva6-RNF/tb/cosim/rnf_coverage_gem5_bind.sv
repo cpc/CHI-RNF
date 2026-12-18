@@ -87,6 +87,7 @@ bind tb_chi_system rnf_coverage #(
     .sample_enable  (1'b1),
     .probe_l1_state (u_rnf_wrap.RNF_GEN[0].u_rnf.l15.l15.pipeline.tagcheck_state_s2),
     .probe_l1_val   (u_rnf_wrap.RNF_GEN[0].u_rnf.l15.l15.pipeline.val_s2),
+    .probe_l1_addr  (u_rnf_wrap.RNF_GEN[0].u_rnf.l15.l15.pipeline.address_s2),
     .probe_reqtype  (u_rnf_wrap.RNF_GEN[0].u_rnf.l15.l15.pipeline.predecode_reqtype_s2)
 );
 
@@ -128,5 +129,6 @@ bind tb_chi_system rnf_coverage #(
     .sample_enable  (1'b1),
     .probe_l1_state (u_rnf_wrap.RNF_GEN[1].u_rnf.l15.l15.pipeline.tagcheck_state_s2),
     .probe_l1_val   (u_rnf_wrap.RNF_GEN[1].u_rnf.l15.l15.pipeline.val_s2),
+    .probe_l1_addr  (u_rnf_wrap.RNF_GEN[1].u_rnf.l15.l15.pipeline.address_s2),
     .probe_reqtype  (u_rnf_wrap.RNF_GEN[1].u_rnf.l15.l15.pipeline.predecode_reqtype_s2)
 );

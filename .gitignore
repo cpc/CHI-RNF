@@ -11,6 +11,7 @@ wlf*
 *.elf*
 *.disasm
 *.hex*
+cva6-RNF/sw/*.bin
 *.asm
 *_trace*
 vsim.wlf
@@ -39,6 +40,8 @@ cva6-RNF/tb/testgen/vectors_murphi/
 cva6-RNF/tb/testgen/vectors_rnf/
 cva6-RNF/tb/testgen/run_all_logs/
 cva6-RNF/tb/testgen/run_all_rnf_logs/
+cva6-RNF/tb/testgen/run_all_rnf_dw*_logs/
+cva6-RNF/tb/testgen/refail_logs/
 cva6-RNF/tb/testgen/run_all_summary.tsv
 cva6-RNF/tb/testgen/murphi_summary.tsv
 cva6-RNF/tb/testgen/coverage.txt
@@ -56,6 +59,9 @@ cva6-RNF/tb/testgen/murphi/*.png
 
 # Repo-root build/scratch
 questa_build/
+/results/
+/one.ucdb
+/trace.lst
 .claude/
 
 # SW build outputs
@@ -64,3 +70,8 @@ cva6-RNF/sw/build/
 
 # Screenshots / scratch
 cva6-RNF/tb/spread.png
+# gem5 co-simulation: build logs (tb/cosim/scripts/build_cosim_tops.sh) and run results (run_cosim.sh)
+work_build_logs/
+work_build_logs_dw*/
+work_dw*/
+cosim-runs/

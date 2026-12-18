@@ -141,7 +141,8 @@ endif
         testgen-coverage-merge testgen-coverage-report \
         testgen-coverage-merge-bfs testgen-coverage-merge-burst testgen-coverage-merge-cross \
         testgen-coverage-xml testgen-coverage-summary \
-        testgen-expand-hazards testgen-murphi testgen-murphi-dot
+        testgen-expand-hazards testgen-murphi testgen-murphi-dot \
+        rnf-ip-verilator rnf-ip-verilator-sim rnf-ip-verilator-unit
 
 all: sc sv
 
@@ -227,18 +228,82 @@ rnf-ip-compile: | $(BUILD)/.vlib_done
 	cd $(BUILD) && \
 	PROJ_ROOT=$(PROJ_ROOT) \
 	vlog -sv -work work -mfcu -suppress 2583 -suppress 3009 -suppress 2650 \
-	     $(VLOG_DEFS) $(VLOG_COV) -f ../rnf_ip_flist \
+	     $(VLOG_DEFS) $(VLOG_COV) +incdir+.. -f ../rnf_ip_flist \
 	     ../chi_hnf_responder.sv ../rnf_ip_tb.sv $(SV_RNF_IP_COV)
 
-RNF_IP_UCDB ?= rnf_ip_cov.ucdb
+# CHI DAT width of the IP TB (128 / 256 / 512), set at elaboration.
+#   make QUESTA=/path/to/questa rnf-ip-sim RNF_IP_DW=128
+RNF_IP_DW   ?= 256
+VSIM_IP_DW_G := -G/rnf_ip_tb/CHIE_DATA_WIDTH_PARAM=$(RNF_IP_DW)
+
+# One UCDB per width; the default width keeps the historical name.
+RNF_IP_UCDB ?= rnf_ip_cov$(if $(filter-out 256,$(RNF_IP_DW)),_dw$(RNF_IP_DW),).ucdb
 rnf-ip-sim: rnf-ip-compile
 	cd $(BUILD) && vsim -c -t 10ps -voptargs="+acc" -suppress 3009 \
-	    $(VSIM_COV) $(VSIM_ONFIN) work.rnf_ip_tb \
+	    $(VSIM_COV) $(VSIM_ONFIN) $(VSIM_IP_DW_G) work.rnf_ip_tb \
 	    -do "log -r /*; run -all; $(if $(filter 1,$(COVERAGE)),coverage save $(RNF_IP_UCDB);,) quit -f;"
 
 rnf-ip-wave: rnf-ip-compile
-	cd $(BUILD) && vsim -suppress 3009 work.rnf_ip_tb \
-	    -do "log -r /*; run -all; wave zoom full"
+	cd $(BUILD) && vsim -suppress 3009 $(VSIM_IP_DW_G) work.rnf_ip_tb \
+	    -do "log -r /*; do ../rnf_ip_log_mems.do; run -all; wave zoom full"
+
+# Directed unit tests (tb/rnf_ip_unit_tests.svh), one vsim per test.
+#   make QUESTA=/path/to/questa rnf-ip-unit
+#   make QUESTA=/path/to/questa rnf-ip-unit UNIT_ARGS='-t "readunique snpshared" -j 4'
+#   make QUESTA=/path/to/questa rnf-ip-unit RNF_IP_DW="128 256 512"
+#   make QUESTA=/path/to/questa rnf-ip-unit COVERAGE=1   (merged UCDB + HTML,
+#        in questa_build/unit_cov)
+UNIT_ARGS ?=
+rnf-ip-unit:
+	cd .. && DW="$(RNF_IP_DW)" ./run_rnf_ip_unittests.sh $(if $(filter 1,$(COVERAGE)),-c,) $(UNIT_ARGS)
+
+# ── IP testbench with Verilator (no Questa needed) ───────────────────────────
+# Tested with Verilator 5.054 and 5.055-devel; 5.028 does not build it.
+# One binary per width in RNF_IP_DW, at questa_build/verilator_dw<DW>/rnf_ip_tb.
+# No code coverage here: the coverage flow is Questa-only.
+#   make rnf-ip-verilator                         build (RNF_IP_DW="128 256 512" for all)
+#   make rnf-ip-verilator-sim VL_ARGS=+UNIT_TEST=lrsc
+#   make rnf-ip-verilator-sim VL_ARGS="+VECTOR=$$PWD/testgen/vectors_rnf_prefix_shared/<v>.txt +USE_TRIGGERS"
+#   make rnf-ip-verilator-unit                    all unit tests, logs in verilator_dw<DW>/unit_logs
+# VL_OPT is the C++ optimisation level: Verilator 5.054 emits one very large
+# function for this TB that gcc takes far too long over above -O0.
+VERILATOR ?= verilator
+VL_JOBS   ?= $(shell nproc)
+VL_OPT    ?= -O0
+VL_ARGS   ?=
+VL_FLAGS  := --binary --timing -Wno-fatal -Wno-lint -Wno-style
+rnf-ip-verilator:
+	@mkdir -p $(BUILD)
+	@for dw in $(RNF_IP_DW); do \
+	    echo "[verilator] rnf_ip_tb, CHIE_DATA_WIDTH_PARAM=$$dw -> $(BUILD)/verilator_dw$$dw"; \
+	    PROJ_ROOT=$(PROJ_ROOT) $(VERILATOR) $(VL_FLAGS) -j $(VL_JOBS) \
+	        -MAKEFLAGS "OPT_FAST=$(VL_OPT) OPT_SLOW=$(VL_OPT) OPT_GLOBAL=$(VL_OPT)" \
+	        -GCHIE_DATA_WIDTH_PARAM=$$dw --top-module rnf_ip_tb +incdir+. -f rnf_ip_flist \
+	        chi_hnf_responder.sv rnf_ip_tb.sv --Mdir $(BUILD)/verilator_dw$$dw -o rnf_ip_tb \
+	        > $(BUILD)/verilator_dw$$dw.log 2>&1 \
+	        || { echo "[verilator] build failed, see $(BUILD)/verilator_dw$$dw.log"; exit 1; }; \
+	done
+
+rnf-ip-verilator-sim: rnf-ip-verilator
+	cd $(BUILD)/verilator_dw$(firstword $(RNF_IP_DW)) && ./rnf_ip_tb $(VL_ARGS)
+
+# A test passes on "[UNIT] <name> PASS" with no %Error/%Fatal, as rnf-ip-unit.
+rnf-ip-verilator-unit: rnf-ip-verilator
+	@nfail=0; \
+	for dw in $(RNF_IP_DW); do \
+	    d=$(BUILD)/verilator_dw$$dw; mkdir -p $$d/unit_logs; \
+	    p=0; f=0; s=0; failed=""; \
+	    for t in $$(cd $$d && ./rnf_ip_tb +UNIT_TEST=list | sed -n 's/^\[UNIT_LIST\] //p'); do \
+	        l=$$d/unit_logs/$$t.log; \
+	        (cd $$d && ./rnf_ip_tb +UNIT_TEST=$$t $(VL_ARGS)) > $$l 2>&1; \
+	        if grep -q "\[UNIT\] $$t SKIP" $$l; then s=$$((s+1)); \
+	        elif grep -q "\[UNIT\] $$t PASS" $$l && ! grep -qE '^%(Error|Fatal)' $$l; then p=$$((p+1)); \
+	        else f=$$((f+1)); failed="$$failed $$t"; fi; \
+	    done; \
+	    echo "[verilator] DW=$$dw: PASS $$p  FAIL $$f  SKIP $$s$${failed:+  failed:$$failed}"; \
+	    nfail=$$((nfail+f)); \
+	done; \
+	test $$nfail -eq 0
 
 # ── Remove all build artifacts ────────────────────────────────────────────────
 clean:

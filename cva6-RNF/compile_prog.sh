@@ -43,7 +43,7 @@ while getopts "i:dhprtuc" OPTION
 do
     case $OPTION in
         i)
-            program=$2
+            program=$OPTARG
             ;;
         d)
             rnfcount=2
@@ -84,6 +84,15 @@ if [ "$program" = "" ]; then
     exit 1
 fi
 
+
+# RISC-V toolchain: use setup_paths.sh when it is not on PATH yet
+if ! command -v riscv64-unknown-elf-gcc >/dev/null 2>&1; then
+    source "$(dirname "$0")/setup_paths.sh"
+fi
+if ! command -v riscv64-unknown-elf-gcc >/dev/null 2>&1; then
+    echo "riscv64-unknown-elf-gcc not found: set RISCV in setup_paths.sh"
+    exit 1
+fi
 
 rm sw/${program}.elf
 rm sw/prog.hex
@@ -213,12 +222,19 @@ else
             -T ${RNF_ROOT}/sw/include/link.ld >> prog_compilation.txt 2>&1 || { echo "Compilation finished with ERRORS! Remember to do: source setup_piton.sh"; exit 1; }
 fi
 
-# Convert the .elf to .hex
-riscv64-unknown-elf-elf2hex --bit-width 32 --input sw/${program}.elf --output sw/prog.hex >> prog_compilation.txt || exit 1
+# Convert the .elf to .hex: one 32-bit little-endian word per line, as
+# SiFive elf2hex --bit-width 32 (objcopy to a flat binary, then bin2hex)
+riscv64-unknown-elf-objcopy sw/${program}.elf -O binary sw/${program}.bin >> prog_compilation.txt 2>&1 || exit 1
+python3 -c '
+import sys
+b = open(sys.argv[1], "rb").read()
+b += bytes(-len(b) % 4)
+open(sys.argv[2], "w").write("".join(b[i:i+4][::-1].hex() + "\n" for i in range(0, len(b), 4)))
+' sw/${program}.bin sw/prog.hex >> prog_compilation.txt 2>&1 || exit 1
 
 # Convert the .hex to .img (the program in binary text file)
-# oa-hex2bin -w 32 -o prog.img sw/prog.hex >> prog_compilation.txt || exit 1
-xxd -r -p sw/prog.hex sw/prog.img >> prog_compilation.txt || exit 1
+oa-hex2bin -w 32 -o prog.img sw/prog.hex >> prog_compilation.txt || exit 1
+# xxd -r -p sw/prog.hex sw/prog.img >> prog_compilation.txt || exit 1
 
 # Generate also the program in assembly
 riscv64-unknown-elf-objdump --disassemble-all sw/${program}.elf > prog.disasm

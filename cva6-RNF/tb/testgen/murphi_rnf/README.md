@@ -33,6 +33,14 @@ State vars: `l1 ∈ {I, SC, UC, SD, UD}`, `tx_op`, `tx_phase`,
 | `ExpCompAckOnlyDuringTx` | `tx_expcompack=1` only during outstanding REQ |
 | `CompAckOnlyForAckBearing` | CompAck never fires for Evict/WriteBack/Atomic |
 | `SnoopOwnedIffPending` | `rx_resp_owed` ⇔ `rx_snp ≠ rx_None` |
+| `NoSnoopAfterCompletion` | no snoop pending between a completion and its CompAck / CopyBack WriteData (CHI-E.b 4.11.2) |
+
+Snoop / completion ordering (CHI-E.b 4.11.2): snoops are injected only
+where `SnpInjectLegal()` holds (not in `TX_AWAIT_COMPACK_*`, nor in a
+WriteBackFull's `TX_AWAIT_DATA_SEND` after CompDBIDResp), and every
+completion rule waits for `rx_snp = rx_None`.  A snoop may still cross
+the request in `TX_AWAIT_RSP` (5.6.1).  A CopyBack completes with
+CompDBIDResp + CopyBackWrData only (no split DBIDResp / trailing Comp).
 
 Plus deadlock detection (rumur fires automatically): every reachable
 state has at least one firing rule.
@@ -55,9 +63,37 @@ Or via the DOT generator:
 ### Current result
 
 ```
-State Space Explored: 27432 states, 106338 rules fired in 0s.
+State Space Explored: 5951 states, 19389 rules fired in 0s.
 Status: No error found.
 ```
+
+### CleanUnique
+
+A store (or SC) to a Shared line is a dataless `CleanUnique` upgrade,
+as in the RTL (`txreq_encoder.v`, ST/SC_UPGRADE_REQUEST); a store miss
+is still `ReadUnique`.  `Env_Comp_UC_for_CleanUnique` completes it, and
+the end state follows CHI-E.b Table 4-38: SC → UC, SD → UD, and I → UCE
+when a snoop invalidated the line while the request was pending.  There
+is no UCE state here (the L1.5 is MESI), so that case ends I: the vector
+`I_AWAIT_RSP_CleanUnique__Env_Comp_UC_for_CleanUnique` targets it.
+Invariant `CleanUniqueOnlyFromSharedOrLost` holds throughout.  The
+RetryAck path (non-exclusive CleanUnique falls back to ReadUnique) is
+not modelled; the `cleanunique_retry` unit test covers it.
+
+### LR / SC
+
+An LR miss is an exclusive `ReadClean` (the RTL's LR_REQUEST case in
+`txreq_encoder.v`), so the line fills Shared and the SC that follows
+upgrades it with an exclusive `CleanUnique` (`Issue_SC_upgrade`).
+`tx_excl` records the Excl bit: those two requests have the same
+flits as a plain load / store miss and would otherwise share their
+states.  Invariant `ExclOnlyOnLrScRequests` holds.
+
+`gen_from_rnf.py` fingerprints states with `lr_valid` and `tx_excl`
+(see `to_dot.py`); vector names mark them `RSV` and `EXCL`.  Before,
+both were left out, so states differing only in them merged and BFS
+always took the load/store path: no vector issued an LR miss or an
+SC upgrade from SC.
 
 ## Code reuse
 

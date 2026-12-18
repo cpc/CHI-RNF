@@ -132,7 +132,7 @@ module rnf_link_rxsnp_parse `RNF_PARAM
     end
 
     //rxsnp decode
-    assign rxsnp_decoder_valid_sx       = (rxsnpflitv == 1'b1);
+    assign rxsnp_decoder_valid_sx       = (rxsnpflitv == 1'b1 && rxsnp_decoder_opcode != `CHIE_SNPLCRDRETURN);
     assign rxsnp_decoder_qos            = (rxsnpflitv == 1'b1)? rxsnpflit[`CHIE_SNP_FLIT_QOS_RANGE]             :{`CHIE_SNP_FLIT_QOS_WIDTH{1'b0}};
     assign rxsnp_decoder_srcid          = (rxsnpflitv == 1'b1)? rxsnpflit[`CHIE_SNP_FLIT_SRCID_RANGE]           :{`CHIE_SNP_FLIT_SRCID_WIDTH{1'b0}};
     assign rxsnp_decoder_txnid          = (rxsnpflitv == 1'b1)? rxsnpflit[`CHIE_SNP_FLIT_TXNID_RANGE]           :{`CHIE_SNP_FLIT_TXNID_WIDTH{1'b0}};
@@ -162,8 +162,8 @@ module rnf_link_rxsnp_parse `RNF_PARAM
     //crd count == 0
     assign rxsnp_crd_sm_in[1] = rxsnp_crd_cnt_zero;
 
-    //receive responses except RespLCrdReturn
-    assign rxsnp_crd_sm_in[0] = rxsnp_decoder_valid_sx;
+    //every flit, incl. SnpLCrdReturn, consumes a credit
+    assign rxsnp_crd_sm_in[0] = rxsnpflitv;
 
     //rxsnplcrdv logic
     // ---------------------------- input ---------------------------- // // ---------- output ------------//

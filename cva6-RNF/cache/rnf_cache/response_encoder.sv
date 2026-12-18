@@ -94,6 +94,7 @@ module response_encoder import wt_cache_pkg::*; `RNF_PARAM (
     output wire [2-1:0]                                 dbf_txdat_idx_sx1,
     output wire [1:0]                                   dbf_txdat_pe_sx1,
     output wire [`CHI_CACHE_BE_WIDTH-1:0]               dbf_txdat_be_sx1,
+    output wire                                         txdat_full_transfer,
     input wire                                          txdat_mshr_clr_dbf_busy_valid_sx3,  // assigned when entry is being deallocated
     input wire [2-1:0]                                  txdat_mshr_clr_dbf_busy_idx_sx3,    // the index of mshr entry that is being deallocated
     input wire [2-1:0]                                  txdat_mshr_rd_idx_sx2,              // idx of ent2_ns or ent1, if they are valid
@@ -125,6 +126,7 @@ module response_encoder import wt_cache_pkg::*; `RNF_PARAM (
     input wire [`CHIE_DAT_FLIT_DBID_WIDTH-1:0]         rxbuf_rspenc_txdat_dbid,
     input wire [`CHI_CACHE_BE_WIDTH-1:0]               rxbuf_rspenc_txdat_be,
     input wire [`CHI_CACHE_LINE_WIDTH-1:0]             rxbuf_rspenc_txdat_data,
+    input wire                                         rxbuf_rspenc_txdat_full_transfer,
 
     output reg                                         rspenc_rxbuf_ack,   
 
@@ -378,6 +380,7 @@ assign dbf_txdat_data_sx1       = (rxbuf_txdat_pending) ? rxbuf_rspenc_txdat_dat
 assign dbf_txdat_idx_sx1        = (rxbuf_txdat_pending) ? 'b0 : msg_idx;
 assign dbf_txdat_pe_sx1         = (rxbuf_txdat_pending) ? rxbuf_rspenc_txdat_dataid : msg_pe;
 assign dbf_txdat_be_sx1         = (rxbuf_txdat_pending) ? rxbuf_rspenc_txdat_be : msg_be;
+assign txdat_full_transfer      = (rxbuf_txdat_pending) ? rxbuf_rspenc_txdat_full_transfer : 1'b1;
 
 // encoded TXRSP fields
 assign encoder_txrsp_bypass_valid_s1 = msg_rsp_valid;
@@ -584,6 +587,18 @@ begin
     end 
 end
 
+reg [`CHIE_REQ_FLIT_TXNID_WIDTH-`L15_MSHR_ID_WIDTH-`L15_THREADID_WIDTH-1:0] wb_id_accumulator;
+
+always @ (posedge clk)
+begin
+    if (!rst_n)
+        wb_id_accumulator <= 0;
+    else
+    begin
+        if (wb_data_sent)
+            wb_id_accumulator <= wb_id_accumulator+1;
+    end
+end
 
 
 // OP to CHI encode logic
@@ -661,7 +676,7 @@ begin
             //msg_txreq_txnid = {1'b1, msg_mshrid};  // Add also data indication bit to WrBckPtl txnID as OP-l15 might do another req with the same mshrID e.g. AMO
             msg_txreq_txnid = msg_mshrid;
             msg_txreq_txnid[`L15_MSHR_ID_WIDTH+`L15_THREADID_WIDTH] = 1'b1; //just so there is no WB for same txnid as could be for another ongoing request (ld/st)
-            msg_txreq_txnid[`CHIE_REQ_FLIT_TXNID_WIDTH-1 -: (`CHIE_REQ_FLIT_TXNID_WIDTH-`L15_MSHR_ID_WIDTH-`L15_THREADID_WIDTH-1)] = RNF_NID; // node-id to rest of the id
+            msg_txreq_txnid[`CHIE_REQ_FLIT_TXNID_WIDTH-1 -: (`CHIE_REQ_FLIT_TXNID_WIDTH-`L15_MSHR_ID_WIDTH-`L15_THREADID_WIDTH-1)] = wb_id_accumulator;
 
             msg_memattr = {1'b1, 1'b1, 1'b0, 1'b1}; // Allocate, Cacheable, Device(IO), EarlyWriteAck
             msg_likelyshared = 'b0;
@@ -756,18 +771,15 @@ begin
 
 
         end
-        `L15_NOC3_REQTYPE_ICACHE_INVAL_ACK:
-        begin
-            // specify sequence id + if is last
-            msg_type = `MSG_TYPE_INV_FWDACK;
-            msg_length = 0;
-        end
     endcase
 
 
 
-    // ACK logic to l15-pipeline
-    if (l15_noc3encoder_req_val_i && !data_rdy) begin
+    // ACK logic to l15-pipeline: ack only in the cycle the input is latched
+    // (encoder_in_rdy). !data_rdy alone also held in the IDLE cycle right after
+    // a latch, acking -- and so dropping -- a back-to-back second message
+    // (e.g. a snoop INVAL_ACK followed by an LR/AMO walk WRITEBACK).
+    if (l15_noc3encoder_req_val_i && encoder_in_rdy) begin
         noc3encoder_l15_req_ack = 1'b1;
     end else begin
         noc3encoder_l15_req_ack = 1'b0;

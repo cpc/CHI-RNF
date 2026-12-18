@@ -177,6 +177,7 @@ module rnf_link_txreq_wrap `RNF_PARAM
     reg [`CHIE_REQ_FLIT_RANGE]                        txreqflit_bypass_s1;
     reg [`CHIE_REQ_FLIT_RANGE]                        txreqflit_sx1;
     reg [`RNF_LCRD_REQ_CNT_WIDTH-1:0]               req_crd_cnt_ns_s0;
+    reg [`CHIE_REQ_FLIT_RANGE]                        txreqflit_credit_return;
 
     //internal wire signals
     wire                                              req_crd_cnt_not_zero_sx;
@@ -198,6 +199,7 @@ module rnf_link_txreq_wrap `RNF_PARAM
     assign req_crd_cnt_not_zero_sx = (txreq_crd_cnt_q != 'd0);
     assign txreq_crd_avail_s1      = (txreq_lcrdv | req_crd_cnt_not_zero_sx);
     assign txreq_busy_sx           = ~txreq_crd_avail_s1 || ~tx_ready;
+    assign txreq_return_credits    = txreq_crd_avail_s1 && ~tx_ready;
 
     assign txreq_mshr_bypass_won_s1    = (mshr_txreq_bypass_valid_s1 == 1'b1) && (~txreq_busy_sx);
     assign txreq_mshr_won_sx1      = (mshr_txreq_valid_sx1_q == 1'b1) && (mshr_txreq_bypass_valid_s1 == 1'b0) & ~txreq_busy_sx;
@@ -267,10 +269,11 @@ module rnf_link_txreq_wrap `RNF_PARAM
     end
 
     assign txreqflit_s0 = ({`CHIE_REQ_FLIT_WIDTH{txreq_mshr_bypass_won_s1}} & txreqflit_bypass_s1) |
-           ({`CHIE_REQ_FLIT_WIDTH{txreq_mshr_won_sx1  }} & txreqflit_sx1  ) ;
+           ({`CHIE_REQ_FLIT_WIDTH{txreq_mshr_won_sx1  }} & txreqflit_sx1  ) |
+           ({`CHIE_REQ_FLIT_WIDTH{txreq_return_credits  }} & {`CHIE_REQ_FLIT_WIDTH{1'b0}} );
 
     assign req_crd_cnt_s1          = txreq_crd_cnt_q;
-    assign txreqflitv_s0           = (txreq_req_s0 & ~txreq_busy_sx);
+    assign txreqflitv_s0           = ((txreq_req_s0 & ~txreq_busy_sx) || txreq_return_credits);
     assign txreq_crd_cnt_dec_sx    = (txreqflitv_s0 & txreq_crd_avail_s1); //lcrd - 1
 
     assign txreqflitpend = 1'b1;

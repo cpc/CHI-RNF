@@ -29,9 +29,9 @@
 # wt_cache_pkg references ariane_pkg:: for its cache geometry.  These
 # packages now live inside the openpiton submodule.
 $PROJ_ROOT/cva6-RNF/openpiton/piton/design/chip/tile/ariane/core/include/cv64a6_imafdc_sv39_openpiton_config_pkg.sv
--mixedsvvh $PROJ_ROOT/cva6-RNF/openpiton/piton/design/chip/tile/ariane/core/include/riscv_pkg.sv
+$PROJ_ROOT/cva6-RNF/openpiton/piton/design/chip/tile/ariane/core/include/riscv_pkg.sv
 $PROJ_ROOT/cva6-RNF/openpiton/piton/design/chip/tile/ariane/corev_apu/riscv-dbg/src/dm_pkg.sv
--mixedsvvh $PROJ_ROOT/cva6-RNF/openpiton/piton/design/chip/tile/ariane/core/include/ariane_pkg.sv
+$PROJ_ROOT/cva6-RNF/openpiton/piton/design/chip/tile/ariane/core/include/ariane_pkg.sv
 $PROJ_ROOT/cva6-RNF/cache/include/wt_cache_pkg.sv
 
 # ── Headers ─────────────────────────────────────────────────────────
@@ -67,6 +67,7 @@ $PROJ_ROOT/cva6-RNF/cache/rnf_cache/txreq_encoder.v
 $PROJ_ROOT/cva6-RNF/cache/rnf_cache/response_encoder.sv
 $PROJ_ROOT/cva6-RNF/cache/rnf_cache/request_register.sv
 $PROJ_ROOT/cva6-RNF/cache/rnf_cache/rx_control.sv
+$PROJ_ROOT/cva6-RNF/cache/rnf_cache/rnf_tx_activity.sv
 $PROJ_ROOT/cva6-RNF/cache/rnf_cache/rnf_mshr.v
 $PROJ_ROOT/cva6-RNF/cache/rnf_cache/rf_rnf_lrsc_flag.v
 $PROJ_ROOT/cva6-RNF/cache/rnf_cache/rf_rnf_wmt.v

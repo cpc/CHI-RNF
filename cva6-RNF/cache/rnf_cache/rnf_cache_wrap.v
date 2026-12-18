@@ -148,7 +148,10 @@ module rnf_cache_wrap `RNF_PARAM (
     input   RXLINKACTIVEREQ,
     output  RXLINKACTIVEACK,
     output  TXACTIVE,
-    input   RXACTIVE
+    input   RXACTIVE,
+
+    // CHI TX link enable: 1 = activate, 0 = deactivate (see rnf_link_handshake_ctl)
+    input   tx_link_enable
 
 );
 
@@ -247,7 +250,8 @@ module rnf_cache_wrap `RNF_PARAM (
         .RXLINKACTIVEREQ                                (RXLINKACTIVEREQ),
         .RXLINKACTIVEACK                                (RXLINKACTIVEACK),
         .TXACTIVE                                       (TXACTIVE),
-        .RXACTIVE                                       (RXACTIVE)
+        .RXACTIVE                                       (RXACTIVE),
+        .tx_link_enable                                 (tx_link_enable)
     );
 
 endmodule

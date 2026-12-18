@@ -154,7 +154,11 @@ module rnf_cache `RNF_PARAM (
     input   RXLINKACTIVEREQ,
     output  RXLINKACTIVEACK,
     output  TXACTIVE,
-    input   RXACTIVE
+    input   RXACTIVE,
+
+    // Enables the CHI TX link: 1 = activate (TXLINKACTIVEREQ may be
+    // asserted), 0 = deactivate the TX link.
+    input   tx_link_enable
 
 );
 
@@ -319,8 +323,12 @@ wire [`CHIE_DAT_FLIT_TGTID_WIDTH-1:0]        rxbuf_rspenc_txdat_tgtid;
 wire [`CHIE_DAT_FLIT_DBID_WIDTH-1:0]         rxbuf_rspenc_txdat_dbid;
 wire [`CHI_CACHE_BE_WIDTH-1:0]               rxbuf_rspenc_txdat_be;
 wire [`CHI_CACHE_LINE_WIDTH-1:0]             rxbuf_rspenc_txdat_data;
+wire                                         rxbuf_rspenc_txdat_full_transfer;
 wire                                         rspenc_rxbuf_ack;
 wire                                         writeback_pending;
+wire                                         txdat_mshr_busy_sx;
+wire                                         rxctrl_busy;        // rx_control: work in progress
+wire                                         tx_link_busy;       // rnf_tx_activity: transactions/snoops in progress
 
 
 
@@ -487,6 +495,7 @@ rx_control `RNF_PARAM_INST rx_control(
     .rxbuf_rspenc_txdat_dbid                            (rxbuf_rspenc_txdat_dbid                       ),
     .rxbuf_rspenc_txdat_be                              (rxbuf_rspenc_txdat_be                         ),
     .rxbuf_rspenc_txdat_data                            (rxbuf_rspenc_txdat_data                       ),
+    .rxbuf_rspenc_txdat_full_transfer                   (rxbuf_rspenc_txdat_full_transfer              ),
     .rspenc_rxbuf_ack                                   (rspenc_rxbuf_ack                              ),
     // from txreq_encoder
     .atomic_data                                        (txreq_enc_rxctrl_atomic_data),
@@ -541,7 +550,8 @@ rx_control `RNF_PARAM_INST rx_control(
     .rspenc_rxctrl_txreq_expcompack                     (rspenc_rxctrl_txreq_expcompack),       
     .rspenc_rxctrl_txreq_be                             (rspenc_rxctrl_txreq_be), 
     .rspenc_rxctrl_txreq_data                           (rspenc_rxctrl_txreq_data),    
-    .rspenc_txreq_won                                   (rspenc_txreq_won)
+    .rspenc_txreq_won                                   (rspenc_txreq_won),
+    .rxctrl_busy                                        (rxctrl_busy)
 );
 
 
@@ -1242,7 +1252,7 @@ rx_buffer rx_buffer(
     wire                                        txdat_mshr_clr_dbf_busy_valid_sx3;
     wire [2-1:0]                                txdat_mshr_clr_dbf_busy_idx_sx3;
     wire [2-1:0]                                txdat_mshr_rd_idx_sx2;
-    wire                                        txdat_mshr_busy_sx;
+    // txdat_mshr_busy_sx: declared with tx_link_busy (also used by rx_control)
 
     wire                                        encoder_txrsp_bypass_valid_s1;
     wire [`CHIE_RSP_FLIT_QOS_WIDTH-1:0]         encoder_txrsp_bypass_qos_s1;
@@ -1292,6 +1302,7 @@ response_encoder `RNF_PARAM_INST response_encoder(
     .dbf_txdat_be_sx1                             (dbf_txdat_be_sx1                  ),
     .dbf_txdat_pe_sx1                             (dbf_txdat_pe_sx1                  ),
     .dbf_txdat_valid_sx1                          (dbf_txdat_valid_sx1               ),
+    .txdat_full_transfer                          (txdat_full_transfer               ),
     .txdat_mshr_clr_dbf_busy_valid_sx3            (txdat_mshr_clr_dbf_busy_valid_sx3 ),
     .txdat_mshr_clr_dbf_busy_idx_sx3              (txdat_mshr_clr_dbf_busy_idx_sx3   ),
     .txdat_mshr_rd_idx_sx2                        (txdat_mshr_rd_idx_sx2             ),
@@ -1321,6 +1332,7 @@ response_encoder `RNF_PARAM_INST response_encoder(
     .rxbuf_rspenc_txdat_dbid                      (rxbuf_rspenc_txdat_dbid                       ),
     .rxbuf_rspenc_txdat_be                        (rxbuf_rspenc_txdat_be                         ),
     .rxbuf_rspenc_txdat_data                      (rxbuf_rspenc_txdat_data                       ),
+    .rxbuf_rspenc_txdat_full_transfer             (rxbuf_rspenc_txdat_full_transfer             ),
     .rspenc_rxbuf_ack                             (rspenc_rxbuf_ack                             ),
     .writeback_pending                            (writeback_pending),
     .rspenc_rxctrl_txreq_valid                    (rspenc_rxctrl_txreq_valid),                            
@@ -1408,31 +1420,27 @@ txreq_encoder `RNF_PARAM_INST txreq_encoder(
 
 );
 
-wire tx_active_ready; 
-reg tx_active_ready_r;
-
-assign tx_active_ready = tx_active_ready_r;
-// Assert the tx ready right after rst_n is lifted
-always @ (posedge clk) begin
-    if (~rst_n) 
-        tx_active_ready_r <= 'b0;
-    else 
-        tx_active_ready_r <= 'b1;
-        
-end
 
 /////////////////////////////////////////////////////////////////////////////////////////////////////////
 // RNF link
 /////////////////////////////////////////////////////////////////////////////////////////////////////////
-// CHI TXRSP QoS retry-ack / credit-grant nets (driven by the MSHR QoS path).
-// Declared at their CHIE flit-field widths to avoid implicit 1-bit nets.
-wire [`CHIE_RSP_FLIT_QOS_WIDTH-1:0]      qos_txrsp_retryack_qos_s1;
-wire [`CHIE_RSP_FLIT_TGTID_WIDTH-1:0]    qos_txrsp_retryack_tgtid_s1;
-wire [`CHIE_RSP_FLIT_TXNID_WIDTH-1:0]    qos_txrsp_retryack_txnid_s1;
-wire [`CHIE_RSP_FLIT_PCRDTYPE_WIDTH-1:0] qos_txrsp_retryack_pcrdtype_s1;
-wire [`CHIE_RSP_FLIT_QOS_WIDTH-1:0]      qos_txrsp_pcrdgnt_qos_s2;
-wire [`CHIE_RSP_FLIT_TGTID_WIDTH-1:0]    qos_txrsp_pcrdgnt_tgtid_s2;
-wire [`CHIE_RSP_FLIT_PCRDTYPE_WIDTH-1:0] qos_txrsp_pcrdgnt_pcrdtype_s2;
+
+    // Protocol-layer activity: keeps the TX link up and drives TXSACTIVE
+    rnf_tx_activity `RNF_PARAM_INST rnf_tx_activity(
+        .clk                                            (clk),
+        .rst_n                                          (rst_n),
+        .rxctrl_busy                                    (rxctrl_busy),
+        .txreq_pending                                  (mshr_txreq_valid_sx1_q),
+        .writeback_pending                              (writeback_pending || rspenc_rxctrl_txreq_valid),
+        .txdat_busy                                     (txdat_mshr_busy_sx),
+        .rxsnp_valid                                    (rxsnp_decoder_valid_sx),
+        .txrspflitv                                     (TXRSPFLITV),
+        .txrsp_opcode                                   (TXRSPFLIT[`CHIE_RSP_FLIT_OPCODE_RANGE]),
+        .txdatflitv                                     (TXDATFLITV),
+        .txdat_opcode                                   (TXDATFLIT[`CHIE_DAT_FLIT_OPCODE_RANGE]),
+        .txdat_dataid                                   (TXDATFLIT[`CHIE_DAT_FLIT_DATAID_RANGE]),
+        .tx_link_busy                                   (tx_link_busy)
+    );
 
     rnf_link `RNF_PARAM_INST rnf_link(
                  //inputs
@@ -1504,16 +1512,6 @@ wire [`CHIE_RSP_FLIT_PCRDTYPE_WIDTH-1:0] qos_txrsp_pcrdgnt_pcrdtype_s2;
                  .mshr_txrsp_bypass_resperr_s1                     (encoder_txrsp_bypass_resperr_s1          ),
                  .mshr_txrsp_bypass_dbid_s1                        (encoder_txrsp_bypass_dbid_s1             ),
                  .mshr_txrsp_bypass_tracetag_s1                    (encoder_txrsp_bypass_tracetag_s1         ),
-                 .qos_txrsp_retryack_valid_s1                  (qos_txrsp_retryack_valid_s1       ),
-                 .qos_txrsp_retryack_qos_s1                    (qos_txrsp_retryack_qos_s1         ),
-                 .qos_txrsp_retryack_tgtid_s1                  (qos_txrsp_retryack_tgtid_s1       ),
-                 .qos_txrsp_retryack_txnid_s1                  (qos_txrsp_retryack_txnid_s1       ),
-                 .qos_txrsp_retryack_pcrdtype_s1               (qos_txrsp_retryack_pcrdtype_s1    ),
-                 .qos_txrsp_retryack_tracetag_s1               (qos_txrsp_retryack_tracetag_s1    ),
-                 .qos_txrsp_pcrdgnt_valid_s2                   (qos_txrsp_pcrdgnt_valid_s2        ),
-                 .qos_txrsp_pcrdgnt_qos_s2                     (qos_txrsp_pcrdgnt_qos_s2          ),
-                 .qos_txrsp_pcrdgnt_tgtid_s2                   (qos_txrsp_pcrdgnt_tgtid_s2        ),
-                 .qos_txrsp_pcrdgnt_pcrdtype_s2                (qos_txrsp_pcrdgnt_pcrdtype_s2     ),
                  .mshr_txrsp_valid_sx1_q                       (noc2buffer_txrsp_valid_sx1_q            ),
                  .mshr_txrsp_qos_sx1                           (noc2buffer_txrsp_qos_sx1                ),
                  .mshr_txrsp_tgtid_sx1                         (noc2buffer_txrsp_tgtid_sx1              ),
@@ -1541,6 +1539,7 @@ wire [`CHIE_RSP_FLIT_PCRDTYPE_WIDTH-1:0] qos_txrsp_pcrdgnt_pcrdtype_s2;
                  .dbf_txdat_be_sx1                             (dbf_txdat_be_sx1                  ),
                  .dbf_txdat_pe_sx1                             (dbf_txdat_pe_sx1                  ),
                  .dbf_txdat_valid_sx1                          (dbf_txdat_valid_sx1               ),
+                 .txdat_full_transfer                          (txdat_full_transfer               ),
 
                  //outputs
                  // RXRSP
@@ -1578,8 +1577,6 @@ wire [`CHIE_RSP_FLIT_PCRDTYPE_WIDTH-1:0] qos_txrsp_pcrdgnt_pcrdtype_s2;
                  .txrspflitv                                   (TXRSPFLITV                        ),
                  .txrspflit                                    (TXRSPFLIT                         ),
                  .txrspflitpend                                (TXRSPFLITPEND                     ),
-                 .txrsp_mshr_retryack_won_s1                   (txrsp_mshr_retryack_won_s1        ),
-                 .txrsp_mshr_pcrdgnt_won_s2                    (txrsp_mshr_pcrdgnt_won_s2         ),
                  .txrsp_cache_crd_avail                        (txrsp_cache_crd_avail),     // added for RNF 
                  .txrsp_mshr_won_sx1                           (txrsp_rxdat_buf_won_sx1           ),
                  .txreq_mshr_won_sx1                           (txreq_enc_won_sx1                ),
@@ -1619,7 +1616,8 @@ wire [`CHIE_RSP_FLIT_PCRDTYPE_WIDTH-1:0] qos_txrsp_pcrdgnt_pcrdtype_s2;
                  .RXLINKACTIVEACK                                (RXLINKACTIVEACK),
                  .TXACTIVE                                       (TXACTIVE),
                  .RXACTIVE                                       (RXACTIVE),
-                 .tx_active_ready                                (tx_active_ready)
+                 .tx_active_ready                                (tx_link_enable),
+                 .tx_link_busy                                   (tx_link_busy)
              );
 
 

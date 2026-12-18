@@ -57,6 +57,41 @@ Finland, 20–21 October 2026 — System-on-Chip track.*
 
 ---
 
+## Prerequisites
+
+What each flow needs, on top of git, bash, GNU make and Python 3 (the
+standard library is enough for the coverage scripts). The versions in
+brackets are the ones the published results were produced with.
+
+| Flow | Needs |
+|---|---|
+| IP-level testbench, unit tests, vector sweep, IP coverage | Questa 2024.1 or later (2024.2_2) with a licence |
+| IP-level testbench with Verilator (optional, no coverage) | Verilator 5.054 or later (tested with 5.054 and 5.055-devel) |
+| SystemC TLM testbench | Questa only: it uses Questa's bundled SystemC and gcc |
+| Vector generation, Murϕ model checking | [rumur](https://github.com/Smattr/rumur) on `PATH` (or `$RUMUR`) and a C11 compiler; PyYAML for `gen_sequences.py`, `fuzz_sequences.py`, `gen_burst.py`, `gen_cross.py`, `expand_hazards.py` and `to_dot.py` |
+| gem5 co-simulation and system-level coverage | A [`gem5_co_simulation`](https://github.com/Kalache-abdesattar/gem5_co_simulation) checkout and [its prerequisites](https://github.com/Kalache-abdesattar/gem5_co_simulation#prerequisites): gem5 built `X86_CHI` (25.0), standalone SystemC, and SystemC-Components (SCC). The local changes it needs are listed in [`coverage/README.md`](cva6-RNF/tb/testgen/coverage/README.md#3-system-level-gem5--questa-co-simulation) section 3. Also a RISC-V toolchain, `riscv64-unknown-elf-` gcc 10.2 (2020.12.8), for the programs |
+
+The vector sets are not in git; the scripts generate them with rumur when
+they are missing.
+
+Environment the scripts read:
+
+```bash
+export QUESTA=/path/to/questasim                # directory holding bin/vsim
+export MTI_VCO_MODE=64                          # 64-bit Questa kernel
+export LM_LICENSE_FILE=/path/to/questa_license  # Questa license
+# gem5 co-simulation only:
+export GEM5_COSIM=/path/to/gem5_co_simulation
+export LIBSOC=/path/to/scc_install
+export RV_PREFIX=/path/to/toolchain/bin/riscv64-unknown-elf-
+# Verilator flow only
+export VERILATOR_ROOT=/path/to/verilator        # Verilator source tree built in place
+export PATH=$VERILATOR_ROOT/bin:$PATH
+# (for `make install` to <prefix>: export PATH=<prefix>/bin:$PATH instead)
+```
+
+---
+
 ## Getting started
 
 ```bash
@@ -67,11 +102,26 @@ git submodule update --init --recursive
 `PROJ_ROOT` is the repository root (the parent of `cva6-RNF/`) and is
 expanded inside every file list.
 
-To build and run the IP-level testbench:
+To build and run the IP-level testbench and its unit tests:
 
 ```bash
 cd cva6-RNF/tb
-make COVERAGE=1 rnf-ip-sim
+make rnf-ip-sim      # one Murϕ-derived vector; add COVERAGE=1 for code coverage (optional)
+make rnf-ip-unit     # directed unit tests (RNF_IP_DW="128 256 512" for all widths; COVERAGE=1 optional)
+```
+
+Questa is located through `QUESTA=<path>` (add it to either command). The
+full vector sweep and the merged coverage flow are described in
+[`RNF_IP_TESTING.md`](cva6-RNF/tb/RNF_IP_TESTING.md) and
+[`tb/testgen/coverage/README.md`](cva6-RNF/tb/testgen/coverage/README.md).
+
+Without Questa, the same testbench builds with Verilator (from `PATH`, or
+`VERILATOR=<path>`); there is no coverage in this flow:
+
+```bash
+cd cva6-RNF/tb
+make rnf-ip-verilator-unit                          # unit tests (RNF_IP_DW="128 256 512" for all widths)
+make rnf-ip-verilator-sim VL_ARGS=+UNIT_TEST=lrsc   # one run, any plusargs
 ```
 
 ---
@@ -105,6 +155,7 @@ make COVERAGE=1 rnf-ip-sim
 | Entry point | Scope |
 |---|---|
 | `rnf_ip_tb.sv` | **IP-level.** RN-F cache + link against the abstract HN-F in `chi_hnf_responder.sv`. No CVA6, no SystemC. Driven by replayed Murϕ-derived vectors. See [`RNF_IP_TESTING.md`](cva6-RNF/tb/RNF_IP_TESTING.md). |
+| `rnf_ip_unit_tests.svh`, `rnf_ip_ut_checker.svh` | Directed unit tests on the same IP-level testbench, at 128-, 256- and 512-bit data widths. See [`RNF_IP_UNIT_TESTS.md`](cva6-RNF/tb/RNF_IP_UNIT_TESTS.md). |
 | `riscv_rnf_hnf_tb.sv` | RN-F against the RTL HN-F and the behavioural interconnect. |
 | `cosim/riscv_rnf_gem5_tb.sv` | **Full-system co-simulation.** CVA6 cores against gem5's SLICC CHI model over shared memory. |
 | `cosim/tlm_rnf_hnf_tb.sv` | SystemC TLM RN-F model paired with the RTL HN-F. |
@@ -176,8 +227,10 @@ The directed test generator and its supporting analysis.
 | `murphi_sys/sys_fsm.m` | Full-system model: detailed RN-Fs, a simplified HN-F and an abstract external requester. |
 | `gen_from_rnf*.py` | Vector generators — BFS over the model's transition graph, prefix-shared 2-switch targets, and race-cell enumeration. |
 | `gen_random_vectors.py` | Alphabet-matched constrained-random baseline. |
+| `vectors_rnf_prefix_shared/` | The compressed directed vector set (218 vectors) used for the sweep. |
 | `run_convergence.sh` | Coverage-versus-executed-events sweep. |
 | `coverage_exclude.do` | Coverage exclusions, each with its justification recorded inline. |
+| `coverage/` | Merged IP + co-simulation code coverage flow and its exclusion report. See [`coverage/README.md`](cva6-RNF/tb/testgen/coverage/README.md). |
 | `COVERAGE_MODEL.md` | What each covergroup measures and why. |
 
 Verifying a Murϕ model (requires [rumur](https://github.com/Smattr/rumur)):
@@ -202,7 +255,10 @@ cc -std=c11 -march=native -mcx16 -O3 -o rnf_fsm rnf_fsm.c -lpthread
 
 Cache line states: **UD, UC, SC, I** — mapping to MESI M, E, S, I.
 
-The AtomicLoad variants cover the RISC-V A-extension AMOs. Distributed
-virtual memory (DVM), RAS and poison signalling, the retry and
-credit-grant flow, and the dataless store-upgrade optimisation
-(CleanUnique) are not yet implemented.
+The AtomicLoad variants cover the RISC-V A-extension AMOs. ReadNoSnp is
+issued for instruction fetches. Distributed virtual memory (DVM), RAS and
+poison signalling, the retry and credit-grant flow (RetryAck/PCrdGrant),
+CHI exclusives, the forwarding and other extended snoops, and the dataless
+store-upgrade optimisation (CleanUnique; a store to an SC line upgrades with
+ReadUnique) are not yet implemented. The IP-level testbench lists these in
+`cva6-RNF/tb/rnf_ip_features.svh`; tests that need them report SKIP.

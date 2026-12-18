@@ -1,5 +1,17 @@
 # RN-F IP-Level Sweep Results — Coverage
 
+> **Historical (July 2026).** This compares the 1-switch and 2-switch
+> sweeps of that time, against an RTL without a SnpMakeInvalid dispatch
+> arm (the FAILs below) and an earlier 578-bin coverage model. None of the
+> numbers apply to the current RTL, testbench or model; the 2-switch sweep
+> has not been rerun since.
+>
+> Current results: 218/218 vectors of the compressed set pass and reach
+> all 222 functional bins (`COVERAGE_MODEL.md`); the full 1-switch set
+> (8,375 vectors) reached the same 222 when last run in full (2026-11-27).
+> Code coverage, unit tests and the gem5 co-simulation are in
+> `coverage/README.md` and `../RNF_IP_TESTING.md`.
+
 Direct-comparison table for the 1-switch (baseline) and 2-switch
 (this work) Murphi-derived vector sweeps against the CVA6-less
 L1.5 + rnf_link RN-F under the abstract-HN-F testbench

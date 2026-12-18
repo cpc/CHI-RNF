@@ -117,7 +117,7 @@ module rnf_link_rxrsp_parse `RNF_PARAM
     end
 
     //rxrsp decode
-    assign li_mshr_rxrsp_valid_s0      = (rxrspflitv == 1'b1);
+    assign li_mshr_rxrsp_valid_s0      = (rxrspflitv == 1'b1 && li_mshr_rxrsp_opcode_s0 != `CHIE_RSPLCRDRETURN);
     assign li_mshr_rxrsp_srcid_s0      = (rxrspflitv == 1'b1)? rxrspflit[`CHIE_RSP_FLIT_SRCID_RANGE]     :{`CHIE_RSP_FLIT_SRCID_WIDTH{1'b0}};
     assign li_mshr_rxrsp_txnid_s0      = (rxrspflitv == 1'b1)? rxrspflit[`CHIE_RSP_FLIT_TXNID_RANGE]     :{`CHIE_RSP_FLIT_TXNID_WIDTH{1'b0}};
     assign li_mshr_rxrsp_opcode_s0     = (rxrspflitv == 1'b1)? rxrspflit[`CHIE_RSP_FLIT_OPCODE_RANGE]    :{`CHIE_RSP_FLIT_OPCODE_WIDTH{1'b0}};
@@ -142,8 +142,8 @@ module rnf_link_rxrsp_parse `RNF_PARAM
     //crd count == 0
     assign rxrsp_crd_sm_in[1] = rxrsp_crd_cnt_zero;
 
-    //receive responses except RespLCrdReturn
-    assign rxrsp_crd_sm_in[0] = li_mshr_rxrsp_valid_s0;
+    //every flit, incl. RspLCrdReturn, consumes a credit
+    assign rxrsp_crd_sm_in[0] = rxrspflitv;
 
     //rxrsplcrdv logic
     // ---------------------------- input ---------------------------- // // ---------- output ------------//

@@ -144,6 +144,7 @@ module rx_control import wt_cache_pkg::*; `RNF_PARAM (
    output wire [`CHIE_DAT_FLIT_DBID_WIDTH-1:0]         rxbuf_rspenc_txdat_dbid,
    output wire [`CHI_CACHE_BE_WIDTH-1:0]               rxbuf_rspenc_txdat_be,     // 512bit BE
    output wire [`CHI_CACHE_LINE_WIDTH-1:0]             rxbuf_rspenc_txdat_data,   // 512bit data
+   output wire                                         rxbuf_rspenc_txdat_full_transfer,
    input wire                                          rspenc_rxbuf_ack,
 
    // TXREQ to register
@@ -201,7 +202,10 @@ module rx_control import wt_cache_pkg::*; `RNF_PARAM (
    input wire [`CHIE_REQ_FLIT_EXPCOMPACK_WIDTH-1:0]   rspenc_rxctrl_txreq_expcompack,
    input wire [`CHI_CACHE_BE_WIDTH-1:0]               rspenc_rxctrl_txreq_be,     // 512bit BE
    input wire [`CHI_CACHE_LINE_WIDTH-1:0]             rspenc_rxctrl_txreq_data,   // 512bit data
-   output reg                                         rspenc_txreq_won
+   output reg                                         rspenc_txreq_won,
+
+   // rx_control or the request register has work in progress (rnf_tx_activity)
+   output wire                                        rxctrl_busy
 
    );
 
@@ -343,6 +347,7 @@ reg [`CHIE_DAT_FLIT_TGTID_WIDTH-1:0]        rxbuf_rspenc_txdat_tgtid_r;
 reg [`CHIE_DAT_FLIT_DBID_WIDTH-1:0]         rxbuf_rspenc_txdat_dbid_r;    // added for RNF
 reg [`CHI_CACHE_BE_WIDTH-1:0]               rxbuf_rspenc_txdat_be_r;
 reg [`CHI_CACHE_LINE_WIDTH-1:0]             rxbuf_rspenc_txdat_data_r;
+reg                                         rxbuf_rspenc_txdat_full_transfer_r;
 
 // control signals
 reg                                             noc_in_rdy;
@@ -367,6 +372,8 @@ reg                                             dbid_received;
 reg                                             sending_copybackwrdata;
 reg                                             sending_noncopybackwrdata;
 reg                                             sending_snprespdata;
+reg                                             io_read;
+reg                                             dataless_snoop;
 reg                                             amo_data_response;
 // Widened to 576b; snoop messages only populate headers in [63:0], data bits [575:64] are 0.
 reg [575:0]                                     msg_buffer_rxsnp;
@@ -437,6 +444,8 @@ reg [`CHI_CACHE_BE_WIDTH-1:0]                 req_be;
 reg                                           req_icache;
 reg                                           req_respsepdata_received;
 reg                                           req_datasepresp_received;
+wire                                          rr_empty;
+reg                                           rx_bufs_empty;
 // associated with req-register
 reg                                           update_req_data;
 reg                                           wb_address_match;
@@ -495,6 +504,7 @@ assign rxbuf_rspenc_txdat_tgtid = rxbuf_rspenc_txdat_tgtid_r;
 assign rxbuf_rspenc_txdat_dbid = rxbuf_rspenc_txdat_dbid_r;
 assign rxbuf_rspenc_txdat_be = rxbuf_rspenc_txdat_be_r;
 assign rxbuf_rspenc_txdat_data = rxbuf_rspenc_txdat_data_r;
+assign rxbuf_rspenc_txdat_full_transfer = rxbuf_rspenc_txdat_full_transfer_r;
 
 request_register `RNF_PARAM_INST request_register(
    .clk(clk),
@@ -562,8 +572,28 @@ request_register `RNF_PARAM_INST request_register(
    .req_respsepdata_received  (req_respsepdata_received),
    .req_datasepresp_received  (req_datasepresp_received),
    .snp_match_found           (snp_match_found),
+   .rr_full                   (rr_full),
+   .rr_empty                  (rr_empty),
+   .get_req_ready             (get_req_ready),
    .txreq_enc_won             (txreq_enc_won)
 );
+
+
+/////////////////////////////////////////////////////////////////////////////////////////////////////////
+// ACTIVITY (for rnf_tx_activity in rnf_cache)
+/////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+
+// No inbound flit waiting in the RX buffers or registers
+always @ (*) begin
+   rx_bufs_empty = !rxdat_valid_r && !rxrsp_valid_r && !rxsnp_valid_r;
+   for (int i=0; i<datbufsize; i=i+1) if (rxdat_valid_buf[i]) rx_bufs_empty = 1'b0;
+   for (int i=0; i<rspbufsize; i=i+1) if (rxrsp_valid_buf[i]) rx_bufs_empty = 1'b0;
+   for (int i=0; i<snpbufsize; i=i+1) if (rxsnp_valid_buf[i]) rx_bufs_empty = 1'b0;
+end
+
+// A request outstanding, a response/snoop being handled, or an inbound flit buffered
+assign rxctrl_busy = !rr_empty || (state != `RX_STATE_IDLE) || !rx_bufs_empty;
 
 
 
@@ -962,7 +992,6 @@ assign snp_addr            = (rxsnp_valid_r) ? rxsnp_addr_r : 'b0;
 assign pending_wb_match    = (rxsnp_valid_r && writeback_pending && rspenc_rxctrl_txreq_addr[`CHIE_REQ_FLIT_ADDR_WIDTH-1:6] == rxsnp_addr_r[`CHIE_SNP_FLIT_ADDR_WIDTH-1:3]);
 
 assign wb_address_match    = (check_snp_match && (snp_match_found || pending_wb_match));
-assign invalidate_wb_data  = (check_snp_match && snp_match_found);
 
 /////////////////////////////////////////////////////////////////////////////////////////////////////////
 // STATE MACHINE
@@ -986,6 +1015,7 @@ begin
    datasepresp_received = 1'b0;
    update_entry = 1'b0;
    update_req_data = 1'b0;
+   invalidate_wb_data = 1'b0;
 
 // IDLE: Check incoming RX-packets
    if (state == `RX_STATE_IDLE)
@@ -1019,21 +1049,22 @@ begin
    else if (state == `RX_STATE_REQ_CHECK)
    begin
       noc_in_rdy = 1'b0;
+      state_next = `RX_STATE_REQ_CHECK;
       
       // If WB/address collision is found
       if (rxsnp_valid_r) begin
          if (wb_address_match) begin
-            state_next = `RX_STATE_SEND_DATA; // send CHIE_SNPRESPDATA I_PD
+            state_next = (dataless_snoop) ? `RX_STATE_WAIT_CHI_TXRSP : `RX_STATE_SEND_DATA; // send CHIE_SNPRESPDATA I_PD
          end else begin
             state_next = `RX_STATE_WAITING_SNP_ACK;
          end       
       end
       else if (rxrsp_valid_r) begin
-         if (req_valid) begin
+         if (req_valid && get_req_ready) begin
             if (dbid_received) begin
                // Check the REQ request-opcode for the DBID
                case (req_opcode)
-                  `CHIE_WRITEBACKPTL, `CHIE_WRITEBACKFULL, `CHIE_WRITECLEANFULL:
+                  `CHIE_WRITEBACKFULL:
                   begin
                      state_next = `RX_STATE_SEND_DATA;
                   end
@@ -1071,10 +1102,9 @@ begin
                   state_next = `RX_STATE_IDLE;
                end
             end
-         end 
-         else begin
-            // stuck here if req not found
-            state_next = `RX_STATE_REQ_CHECK;
+         end else if (!req_valid && get_req_ready && rxrsp_opcode_r == `CHIE_READRECEIPT) begin
+            receipt_received = 1'b1;
+            state_next = `RX_STATE_IDLE;
          end
       end 
    end
@@ -1082,10 +1112,11 @@ begin
 // RECEIVING DATA: Receive a DAT-packet and check if there is more for the same txnid in buffers
    else if (state == `RX_STATE_RECEIVING_DATA) begin
       noc_in_rdy = 1'b0;
+      state_next = `RX_STATE_RECEIVING_DATA;
       wait_line_flit = 1'b1;
+
       if (rxdat_valid_r)
       begin
-
          if (req_valid) begin
             if (is_last_beat) begin // if cacheline is fully received
                wait_line_flit = 1'b0;
@@ -1103,9 +1134,6 @@ begin
                wait_line_flit = 1'b0;
                state_next = `RX_STATE_RECEIVING_DATA;
          end
-         
-      end else begin
-         state_next = `RX_STATE_RECEIVING_DATA;
       end
    end
 
@@ -1170,7 +1198,9 @@ begin
    else if (state == `RX_STATE_WAITING_SNP_ACK)
    begin
       noc_in_rdy = 1'b0;
+      state_next = `RX_STATE_WAITING_SNP_ACK;
       msg_val = 1'b1;
+
       if (msg_ack)
       begin
         state_next = `RX_STATE_IDLE;
@@ -1178,10 +1208,8 @@ begin
       else if (pending_wb_match && !msg_header_ack_received) 
       begin
          msg_val = 1'b0;
-         state_next = `RX_STATE_SEND_DATA;
+         state_next = (dataless_snoop) ? `RX_STATE_WAIT_CHI_TXRSP : `RX_STATE_SEND_DATA;
       end
-      else
-         state_next = `RX_STATE_WAITING_SNP_ACK;
    end
 
 
@@ -1190,16 +1218,14 @@ begin
    else if (state == `RX_STATE_WAIT_CHI_TXRSP)
    begin
       noc_in_rdy = 1'b0;
+      state_next = `RX_STATE_WAIT_CHI_TXRSP;
       txrsp_valid_r = 1'b1;
       if (txrsp_rxdat_buf_won_sx1)
       begin
          // No need for buffer flush or dirty cacheline waits as all data is propagated to l15
          evict_entry = 1'b1;   
          state_next = `RX_STATE_IDLE;
-
-      end 
-      else begin
-         state_next = `RX_STATE_WAIT_CHI_TXRSP;
+         invalidate_wb_data = (rxsnp_valid_r && snp_match_found);
       end
    end
 
@@ -1208,6 +1234,7 @@ begin
    else if (state == `RX_STATE_SEND_DATA)
    begin
       noc_in_rdy = 1'b0;
+      state_next = `RX_STATE_SEND_DATA;
       sending_copybackwrdata = rxrsp_valid_r;
       sending_snprespdata = rxsnp_valid_r;
 
@@ -1216,14 +1243,10 @@ begin
          rxbuf_rspenc_txdat_valid_r = 1'b1;
          if (rspenc_rxbuf_ack) begin   
             evict_entry = (rxrsp_valid_r) ? 1'b1 : 1'b0;
+            invalidate_wb_data = snp_match_found;
             state_next = `RX_STATE_IDLE; 
-         end else begin
-            state_next = `RX_STATE_SEND_DATA;
          end
-      end else begin
-            state_next = `RX_STATE_SEND_DATA;
       end
-
    end
 
 
@@ -1231,17 +1254,15 @@ begin
    else if (state == `RX_STATE_SEND_NC_DATA)
    begin
       noc_in_rdy = 1'b0;
+      state_next = `RX_STATE_SEND_NC_DATA;
       sending_noncopybackwrdata = 1'b1;
 
       if (req_valid) begin
          rxbuf_rspenc_txdat_valid_r = 1'b1;
          if (rspenc_rxbuf_ack) begin 
-            state_next = `RX_STATE_IDLE; 
-         end else begin
-            state_next = `RX_STATE_SEND_NC_DATA;
+            state_next = (rxrsp_opcode_r == `CHIE_COMPDBIDRESP) ? `RX_STATE_WAITING_ACK
+                                                               : `RX_STATE_IDLE;
          end
-      end else begin
-            state_next = `RX_STATE_SEND_NC_DATA;
       end
 
    end
@@ -1299,6 +1320,16 @@ begin
       msg[(6+1)*64 - 1 -: 64] = msg_buffer_rxsnp[(6+1)*64 - 1 -: 64];
       msg[(7+1)*64 - 1 -: 64] = msg_buffer_rxsnp[(7+1)*64 - 1 -: 64];
       msg[(8+1)*64 - 1 -: 64] = msg_buffer_rxsnp[(8+1)*64 - 1 -: 64];
+
+      // Dataless SnpResp_I, sent from RX_STATE_WAIT_CHI_TXRSP when a
+      // dataless snoop (SnpMakeInvalid) collides with a pending write-back.
+      txrsp_qos_r       = 0;
+      txrsp_tgtid_r     = HNF_NID_PARAM;
+      txrsp_txnid_r     = rxsnp_txnid_r;
+      txrsp_resperr_r   = 2'b00;
+      txrsp_resp_r      = `CHIE_SNP_RESP_I;
+      txrsp_dbid_r      = {`CHIE_RSP_FLIT_DBID_WIDTH{1'b0}};
+      txrsp_tracetag_r  = {`CHIE_RSP_FLIT_TRACETAG_WIDTH{1'b0}};
    end else if (rxrsp_valid_r == 1'b1) begin
       // RXRSP (no data response): only header-word [63:0] carries content.
       msg[(0+1)*64 - 1 -: 64] = msg_buffer[(0+1)*64 - 1 -: 64];
@@ -1356,7 +1387,7 @@ begin
    txreq_bypass_lpid_r = 'b0;
    txreq_bypass_expcompack_r = 'b0;
 
-   // In case of received dirty data and it has to be updated back to next level cache
+   //
    if (rspenc_rxctrl_txreq_valid == 1'b1) begin
       // For WriteBack request from response_encoder(OP-NoC3)
       txreq_bypass_valid_r = (requestregister_rdy && !pending_wb_match) ? rspenc_rxctrl_txreq_valid : 'b0;
@@ -1383,10 +1414,9 @@ begin
       txreq_bypass_expcompack_r = rspenc_rxctrl_txreq_expcompack;
 
       // Issue the writeback or "ack" it if there is collision with snoop
-      if (txreq_rxbuf_bypass_won == 1'b1 || (rspenc_rxbuf_ack && rxsnp_valid_r && pending_wb_match)) begin
+      if (txreq_rxbuf_bypass_won == 1'b1 || ((rspenc_rxbuf_ack || txrsp_rxdat_buf_won_sx1) &&
+         rxsnp_valid_r && pending_wb_match)) begin
          rspenc_txreq_won = 1'b1;
-      end else begin 
-         rspenc_txreq_won = 1'b0;
       end
       
    end
@@ -1409,6 +1439,7 @@ begin
     rxbuf_rspenc_txdat_dbid_r     = 'b0;
     rxbuf_rspenc_txdat_be_r       = 'b0;
     rxbuf_rspenc_txdat_data_r     = 'b0;
+    rxbuf_rspenc_txdat_full_transfer_r = 'b0;
 
    // Send data, initiated by Writes or AtomicLoad transactions
    if (rxbuf_rspenc_txdat_valid_r == 1'b1) begin  
@@ -1424,9 +1455,10 @@ begin
          rxbuf_rspenc_txdat_homenid_r  = HNF_NID_PARAM;
          rxbuf_rspenc_txdat_ccid_r     = req_addr[5:4];         // Critical Chunk ID, from txreq register
          rxbuf_rspenc_txdat_tgtid_r    = HNF_NID_PARAM;
-         rxbuf_rspenc_txdat_dbid_r     = 'b0;                  // not sure about this as there is nothing about the case of CopyBackWrData   
+         rxbuf_rspenc_txdat_dbid_r     = 'b0;
          rxbuf_rspenc_txdat_be_r       = req_be;
          rxbuf_rspenc_txdat_data_r     = (|req_be) ? req_data : {`CHI_CACHE_LINE_WIDTH{1'b0}};
+         rxbuf_rspenc_txdat_full_transfer_r = 1'b1;
       end 
       else if (sending_noncopybackwrdata) begin
          rxbuf_rspenc_txdat_qos_r      = `RNF_QOS_CLASS_HIGH;
@@ -1442,7 +1474,8 @@ begin
          rxbuf_rspenc_txdat_tgtid_r    = HNF_NID_PARAM;
          rxbuf_rspenc_txdat_dbid_r     = 'b0;  
          rxbuf_rspenc_txdat_be_r       = req_be;  
-         rxbuf_rspenc_txdat_data_r     = req_data;             // GET FROM THE TXREQ_ENC
+         rxbuf_rspenc_txdat_data_r     = req_data;
+         rxbuf_rspenc_txdat_full_transfer_r = 1'b0;
       end else if (sending_snprespdata) begin
          rxbuf_rspenc_txdat_qos_r      = `RNF_QOS_CLASS_HIGH;
          rxbuf_rspenc_txdat_srcid_r    = RNF_NID;
@@ -1457,8 +1490,8 @@ begin
          rxbuf_rspenc_txdat_tgtid_r    = HNF_NID_PARAM;
          rxbuf_rspenc_txdat_dbid_r     = 'b0;                  // No stash snoops enabled
          rxbuf_rspenc_txdat_be_r       = {`CHI_CACHE_BE_WIDTH{1'b1}};
-         rxbuf_rspenc_txdat_data_r     = (pending_wb_match) ? line_data : req_data;       
-            // ONGELMA: jos rspencistä wb tulossa => ei voida lähettää txdataa, koska logiikka samassa FSMssä... erillinenn mux rspenciin
+         rxbuf_rspenc_txdat_data_r     = (pending_wb_match) ? line_data : req_data;
+         rxbuf_rspenc_txdat_full_transfer_r = 1'b1;
       end
    end 
 
@@ -1476,11 +1509,11 @@ begin
    txreq_respsepdata = 'b0;
    txreq_datasepresp = 'b0;
 
-   requestregister_rdy = ~update_entry;
+   requestregister_rdy = ~update_entry & !rr_full;
 
    // 
    if (update_entry) begin
-      txreq_valid = 1'b0;
+      txreq_valid = 'b0;
       txreq_txnid = req_txnid;
       txreq_opcode = req_opcode;
       txreq_size = req_size;
@@ -1639,10 +1672,6 @@ begin
          end 
          endcase
       end
-      else begin
-         atomic_data_r = 'b0;
-         atomic_be_r = 'b0;
-      end
 
 end
 
@@ -1654,23 +1683,26 @@ end
 /////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 reg [CHIE_DATA_WIDTH_PARAM-1:0] data;
+reg [3:0] data_tobereceived;
 
 // CHI to OP response type translation
 always @ *
 begin
    
    is_dirty = 1'b0;
+   io_read = 1'b0;
    amo_data_response = 'b0;
    txrsp_opcode_r = 'b0;
    msg_buffer = 'b0;
    data_rdy_r = 1'b0;
    dbid_received = 1'b0;
    data = 'b0;
+   data_tobereceived = 'b0;
+   msg_buffer_rxsnp = 'b0;
+   rxctrl_l15_txnid = 'b0;
+   dataless_snoop = 1'b0;
 
    if (rxdat_valid_r) begin
-
-
-   msg_buffer = 'b0;
 
       // RXDAT OPCODE
       case (rxdat_opcode_r)
@@ -1689,6 +1721,10 @@ begin
             end
             else if (req_icache && req_opcode == `CHIE_READNOSNP) begin
                msg_buffer[`MSG_LENGTH] = 1;  // non-cacheable ifill  -- 8B / 1 flit
+               io_read = 1'b1;
+               data_tobereceived = (req_size == `CHIE_SIZE64B) ? 4'b1111 :
+                                    (req_size == `CHIE_SIZE32B) ? 4'b0011 << {req_addr[5], 1'b0} :
+                                                                  4'b0001 << req_addr[5:4];
             end
             else if (req_opcode == `CHIE_ATOMICLOAD_ADD || req_opcode == `CHIE_ATOMICLOAD_CLR 
                   || req_opcode == `CHIE_ATOMICLOAD_EOR || req_opcode == `CHIE_ATOMICLOAD_SET 
@@ -1835,13 +1871,19 @@ begin
    end 
 
 
-   if (rxrsp_valid_r) begin
+   else if (rxrsp_valid_r) begin
       // RSP opcode
       case (rxrsp_opcode_r)
          `CHIE_COMPDBIDRESP, `CHIE_DBIDRESP, `CHIE_DBIDRESPORD:
          begin
             // send data to HNF
             dbid_received = 1'b1;
+            msg_buffer[`MSG_TYPE] = `MSG_TYPE_NODATA_ACK;
+            msg_buffer[`MSG_MSHRID] = {{(`MSG_MSHRID_WIDTH-`L15_MSHR_ID_WIDTH-`L15_THREADID_WIDTH){1'b0}}, rxrsp_txnid_r[`L15_MSHR_ID_WIDTH+`L15_THREADID_WIDTH-1:0]};
+            // CompDBIDResp completes a WriteNoSnpPtl: delivered to the L1.5
+            // like its separate Comp (NODATA_ACK, no data flits).
+            msg_buffer[`MSG_L2_MISS] = 1'b0;
+            msg_buffer[`MSG_LENGTH] = 0;
          end
          `CHIE_COMP:
          begin
@@ -1898,65 +1940,10 @@ begin
          end
       endcase
    end
-
-
-end
-
-
-reg [511:0] shift_data;
-reg [63:0]  shift_be;
-assign shift_data = (rxdat_valid_r) ? ({{(512-`CHIE_DAT_FLIT_DATA_WIDTH){1'b0}}, rxdat_data_r} << (128*rxdat_dataid_r)) : 'b0;
-assign shift_be = (rxdat_valid_r) ? ({{(64-`CHIE_DAT_FLIT_BE_WIDTH){1'b0}}, {(CHIE_DATA_WIDTH_PARAM/128)*16{1'b1}}} << (16*rxdat_dataid_r)) : 'b0;
-
-assign line_data_next = line_data | shift_data | (req_data & {512{!amo_data_response}});
-assign line_be_next = line_be | shift_be | (req_be & {64{!amo_data_response}});
-assign is_last_beat = &line_be_next;
-
-
-// Temporarily store received data
-always @ (posedge clk) begin
-   if (~rst_n)
-   begin
-      line_txnid <= 'b0;
-      line_data <= 'b0;
-      line_be <= 'b0;
-   end
-   else 
-   begin
-      if (rxdat_valid_r) begin
-         line_txnid <= rxdat_txnid_r;
-         line_data <= line_data_next;
-         line_be <= line_be_next;
-         if (state_next == `RX_STATE_IDLE) begin
-            line_data <= 'b0;
-            line_txnid <= 'b0;
-            line_be <= 'b0;
-         end
-      end else if (rxsnp_valid_r && pending_wb_match) begin
-         line_data <= rspenc_rxctrl_txreq_data;
-         if (state_next == `RX_STATE_IDLE) begin
-            line_data <= 'b0;
-            line_txnid <= 'b0;
-            line_be <= 'b0;
-         end
-      end else if (state_next == `RX_STATE_IDLE) begin
-         line_data <= 'b0;
-         line_txnid <= 'b0;
-         line_be <= 'b0;
-      end
-   end
-end
-
-
-
-always @ *
-begin
    
-   msg_buffer_rxsnp = 'b0;
-   rxctrl_l15_txnid = 'b0;
 
    // RXSNP OPCODE
-   if (rxsnp_valid_r) begin
+   else if (rxsnp_valid_r) begin
 
       rxctrl_l15_txnid = rxsnp_txnid_r;
 
@@ -1971,8 +1958,7 @@ begin
       msg_buffer_rxsnp[`MSG_CACHE_TYPE] = `MSG_CACHE_TYPE_DATA;  // for now, only data cache transactions
       msg_buffer_rxsnp[`MSG_LENGTH] = 2;
       msg_buffer_rxsnp[`MSG_SRC_CHIPID] = rxsnp_srcid_r;
-
-
+      txrsp_opcode_r = `CHIE_SNPRESP;
 
       case (rxsnp_opcode_r)
          `CHIE_SNPUNIQUE:
@@ -1999,11 +1985,60 @@ begin
          begin
             msg_buffer_rxsnp[`MSG_TYPE] = `MSG_TYPE_INV_FWD;
             msg_buffer_rxsnp[`MSG_L2_MISS] = 'b0;
+            dataless_snoop = 1'b1;
          end
 
       endcase
    end
 end 
+
+
+reg [511:0] shift_data;
+reg [63:0]  shift_be;
+reg [3:0]   rx_chunks;
+
+assign shift_data = (rxdat_valid_r) ? ({{(512-`CHIE_DAT_FLIT_DATA_WIDTH){1'b0}}, rxdat_data_r} << (128*rxdat_dataid_r)) : 'b0;
+assign shift_be = (rxdat_valid_r) ? ({{(64-`CHIE_DAT_FLIT_BE_WIDTH){1'b0}}, {(CHIE_DATA_WIDTH_PARAM/128)*16{1'b1}}} << (16*rxdat_dataid_r)) : 'b0;
+
+assign line_data_next = line_data | shift_data | (req_data & {512{!amo_data_response}});
+assign line_be_next = line_be | shift_be | (req_be & {64{!amo_data_response}});
+assign rx_chunks = {line_be_next[48], line_be_next[32], line_be_next[16], line_be_next[0]};
+assign is_last_beat = &line_be_next || amo_data_response || (io_read && (rx_chunks & data_tobereceived) == data_tobereceived);
+
+
+// Temporarily store received data
+always @ (posedge clk) begin
+   if (~rst_n)
+   begin
+      line_txnid <= 'b0;
+      line_data <= 'b0;
+      line_be <= 'b0;
+   end
+   else
+   begin
+      if (rxdat_valid_r) begin
+         line_txnid <= rxdat_txnid_r;
+         line_data <= line_data_next;
+         line_be <= line_be_next;
+         if (state_next == `RX_STATE_IDLE) begin
+            line_data <= 'b0;
+            line_txnid <= 'b0;
+            line_be <= 'b0;
+         end
+      end else if (rxsnp_valid_r && pending_wb_match) begin
+         line_data <= rspenc_rxctrl_txreq_data;
+         if (state_next == `RX_STATE_IDLE) begin
+            line_data <= 'b0;
+            line_txnid <= 'b0;
+            line_be <= 'b0;
+         end
+      end else if (state_next == `RX_STATE_IDLE) begin
+         line_data <= 'b0;
+         line_txnid <= 'b0;
+         line_be <= 'b0;
+      end
+   end
+end
 
 
 

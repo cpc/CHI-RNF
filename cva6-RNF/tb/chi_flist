@@ -136,6 +136,7 @@ $PROJ_ROOT/cva6-RNF/cache/rnf_cache/txreq_encoder.v
 $PROJ_ROOT/cva6-RNF/cache/rnf_cache/response_encoder.sv
 $PROJ_ROOT/cva6-RNF/cache/rnf_cache/request_register.sv
 $PROJ_ROOT/cva6-RNF/cache/rnf_cache/rx_control.sv
+$PROJ_ROOT/cva6-RNF/cache/rnf_cache/rnf_tx_activity.sv
 $PROJ_ROOT/cva6-RNF/cache/rnf_cache/rnf_mshr.v
 $PROJ_ROOT/cva6-RNF/cache/rnf_cache/rf_rnf_lrsc_flag.v
 $PROJ_ROOT/cva6-RNF/cache/rnf_cache/rf_rnf_wmt.v

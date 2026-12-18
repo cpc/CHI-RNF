@@ -145,6 +145,16 @@ import wt_cache_pkg::*;
       rst_n_f <= rst_n;
     end
 
+    // CHI TX link enable: activate the link right after reset is lifted
+    reg tx_link_enable;
+    always @ (posedge clk_gated)
+    begin
+      if (~rst_n_f)
+        tx_link_enable <= 1'b0;
+      else
+        tx_link_enable <= 1'b1;
+    end
+
 
     wire                                spc_grst_l;
 
@@ -393,6 +403,7 @@ import wt_cache_pkg::*;
         .RXLINKACTIVEACK                                (RXLINKACTIVEACK),
         .TXACTIVE                                       (TXACTIVE),
         .RXACTIVE                                       (RXACTIVE),
+        .tx_link_enable                                 (tx_link_enable),
 
 //////////////////////////////////////////////////////////////////////////////////////////
 

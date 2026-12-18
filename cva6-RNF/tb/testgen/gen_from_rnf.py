@@ -53,6 +53,8 @@ to_dot = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(to_dot)
 
 VEC_DIR = os.path.join(HERE, "vectors_rnf")
+# Queued-op states BFS expands last when laying prefixes (see build_adj).
+PREFIX_LAST_SWQ = {"sw_LR", "sw_SC"}
 
 # Default test address; the model is single-line so addr is symbolic.
 ADDR_COHERENT = 0x80000200
@@ -64,7 +66,9 @@ DRIVE_RULES = {
     "SW_enqueue",
     # Environment response flits
     "Env_CompData_clean", "Env_CompData_dirty",
+    "Env_CompData_UC_for_ReadClean",
     "Env_Comp_dataless", "Env_Comp_for_Evict",
+    "Env_Comp_UC_for_CleanUnique",
     "Env_DBIDResp_for_Write", "Env_CompDBIDResp_for_Write",
     "Env_CompData_for_AtomicLoad",
     "Env_Comp_for_AtomicStore",
@@ -78,7 +82,8 @@ DRIVE_RULES = {
 # to validate the DUT's predicted behaviour against the trace.
 OBSRV_RULES = {
     "Issue_ReadClean", "Issue_ReadUnique", "Issue_MakeUnique",
-    "Issue_CleanUnique", "Issue_CleanInvalid", "Issue_CleanShared",
+    "Issue_CleanUnique_from_SC", "Issue_SC_upgrade",
+    "Issue_CleanInvalid", "Issue_CleanShared",
     "Issue_Evict", "Issue_WriteBackFull", "Issue_WriteCleanFull",
     "Issue_AtomicLoad", "Issue_AtomicStore",
     "SW_local_hit_drain_ReadClean", "SW_local_hit_drain_ReadUnique",
@@ -134,8 +139,22 @@ def find_initial(states):
 
 
 def build_adj(edges):
+    # parse_transitions returns a set, whose order follows the per-process
+    # hash seed; sort so BFS picks the same shortest paths on every run.
+    # BFS expands a state's edges in this order, so whichever edge comes
+    # first lays the prefix for everything reachable through it.  The
+    # model treats a queued store, LR and SC alike (each issues a
+    # ReadUnique), but in the RTL only the plain store dirties the line.
+    # Rank edges INTO a queued LR/SC last: with a plain sort the sw_LR
+    # state wins most prefixes and the RTL almost never reaches UD or
+    # issues a WriteBackFull.  LR/SC still get their own target vectors.
+    def rank(e):
+        m = SW_Q_RE.search(e[1])
+        return (e[0], (m.group(1) if m else "") in PREFIX_LAST_SWQ,
+                e[2], e[1])
+    order = sorted(edges, key=rank)
     adj = {}
-    for src, dst, rule in edges:
+    for src, dst, rule in order:
         adj.setdefault(src, []).append((rule, dst))
         adj.setdefault(dst, [])
     return adj
@@ -193,6 +212,16 @@ def short_state_name(fp):
         parts.append(m_rxsnp.group(1).replace("rx_", "S:"))
     if m_sw and m_sw.group(1) != "sw_None":
         parts.append(m_sw.group(1).replace("sw_", "Q:"))
+    # LR reservation held -- keeps LR-path vectors apart from the
+    # load/store-path vectors through the same CHI-visible state.
+    if "lr_valid=true" in fp:
+        parts.append("RSV")
+    # Exclusive REQ outstanding (LR miss / SC upgrade).
+    if "tx_excl=true" in fp:
+        parts.append("EXCL")
+    # ReadClean answered CompData_UC (fills UC at the CompAck).
+    if "tx_uc=true" in fp:
+        parts.append("UCDATA")
     return "|".join(parts) or "init"
 
 
@@ -341,7 +370,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--summary", action="store_true")
     ap.add_argument("--vectors", action="store_true")
+    ap.add_argument("--outdir", default=None,
+                    help="write the vectors here instead of vectors_rnf/")
     args = ap.parse_args()
+    if args.outdir:
+        global VEC_DIR
+        VEC_DIR = os.path.abspath(args.outdir)
 
     states, edges = extract_rnf_graph()
     adj = build_adj(edges)
@@ -351,7 +385,7 @@ def main():
         print_summary(adj, initial, edges)
 
     if args.vectors:
-        n, skipped = emit_vectors(adj, initial)
+        n, skipped = emit_vectors(adj, initial, out_dir=VEC_DIR)
         print(f"Emitted {n} vectors to {VEC_DIR}/ (skipped {skipped})")
 
 

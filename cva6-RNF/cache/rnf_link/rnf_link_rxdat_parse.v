@@ -135,7 +135,7 @@ module rnf_link_rxdat_parse `RNF_PARAM
 
 
     //rxdat decode
-    assign li_mshr_rxdat_valid_s0    = (rxdatflitv == 1'b1);
+    assign li_mshr_rxdat_valid_s0    = (rxdatflitv == 1'b1 && li_mshr_rxdat_opcode_s0 != `CHIE_DATLCRDRETURN);
     assign li_mshr_rxdat_txnid_s0    = (rxdatflitv == 1'b1)? rxdatflit[`CHIE_DAT_FLIT_TXNID_RANGE]    : {`CHIE_DAT_FLIT_TXNID_WIDTH{1'b0}};
     assign li_mshr_rxdat_opcode_s0   = (rxdatflitv == 1'b1)? rxdatflit[`CHIE_DAT_FLIT_OPCODE_RANGE]   : {`CHIE_DAT_FLIT_OPCODE_WIDTH{1'b0}};
     assign li_mshr_rxdat_resp_s0     = (rxdatflitv == 1'b1)? rxdatflit[`CHIE_DAT_FLIT_RESP_RANGE]     : {`CHIE_DAT_FLIT_RESP_WIDTH{1'b0}};
@@ -175,8 +175,8 @@ module rnf_link_rxdat_parse `RNF_PARAM
     //crd count == 0
     assign rxdat_crd_sm_in[1] = rxdat_crd_cnt_zero;
 
-    //receive responses except DataLCrdReturn
-    assign rxdat_crd_sm_in[0] = li_mshr_rxdat_valid_s0;
+    //every flit, incl. DatLCrdReturn, consumes a credit
+    assign rxdat_crd_sm_in[0] = rxdatflitv;
 
     //rxdatlcrdv logic
     // ---------------------------- input ---------------------------- // // ---------- output ------------//

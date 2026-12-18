@@ -1,5 +1,24 @@
 # The DUT wedge -- what is established, and what is not
 
+Status 2026-12-10: **no longer observed.** In the coverage run of
+2026-12-10 (compressed set `vectors_rnf_prefix_shared`, `+USE_TRIGGERS`)
+all 218 vectors reach `done:` and pass, and all 22,860 planned DRIVE events
+are executed. Which change removed the wedge has not been pinned down:
+since this investigation the RTL had several snoop and write-back fixes,
+the HN-F responder was made CHI-ordered (no snoop between a completion and
+its CompAck) and gives one directive per REQ, and the Murphi model injects
+snoops only where CHI allows them.
+
+What remains is trigger misses: 10,800 of the 22,860 events (47%) did not
+find the RN-F in the phase the vector expected when they were driven
+(`trig_miss` in each vector's `done:` line). They do not stop a vector, and
+the set still reaches all 222 functional bins, but they are the same kind
+of lost targeting this document measured.
+
+The rest of this document is the investigation of 2026-08-09, on the
+832-vector set. File and line references (for example
+`l15_pipeline.tmp.v`) are to the RTL of that time.
+
 Status 2026-08-09: **NOT FIXED.** This is the largest single lever left on
 the IP-level flow, and it is open.
 

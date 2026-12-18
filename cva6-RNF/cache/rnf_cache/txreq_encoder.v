@@ -156,8 +156,6 @@ end
 reg [`L15_NOC1ENCODER_SOURCE_WIDTH-1:0] req_source;
 reg req_prefetch;
 reg req_nc;
-// reg req_blkstore;
-// reg req_blkinitstore;
 reg [63:0] req_data0;
 reg [63:0] req_data1;
 reg [`CHIE_REQ_FLIT_ADDR_WIDTH:0] req_address;
@@ -169,64 +167,25 @@ reg [`NOC_CHIPID_WIDTH-1:0] req_dest_chipid;
 
 always @ *
 begin
-   req_source = 0;
-   req_type = 0;
-   req_prefetch = 0;
-   req_nc = 0;
-   // req_blkstore = 0;
-   // req_blkinitstore = 0;
-   req_data0 = 0;
-   req_data1 = 0;
-   req_address = 0;
-   req_mshrid = 0;
-   req_size = 0;
-   req_dest_l2_xpos = 0;
-   req_dest_l2_ypos = 0;
-   req_dest_chipid = 0;
-
-   req_source = `L15_NOC1ENCODER_SOURCE_L15;
-
-   if (req_source == `L15_NOC1ENCODER_SOURCE_L15)
-   begin
       req_type = noc1buffer_noc1encoder_req_type;
       req_prefetch = noc1buffer_noc1encoder_req_prefetch;
       req_nc = noc1buffer_noc1encoder_req_non_cacheable;
-      // req_blkstore = 1'b0; // All block stores are translated to normal stores
-      // req_blkinitstore = 1'b0;
       req_data0 = noc1buffer_noc1encoder_req_data_0;
       req_data1 = noc1buffer_noc1encoder_req_data_1;
       req_address = noc1buffer_noc1encoder_req_address;
       req_mshrid = {noc1buffer_noc1encoder_req_threadid,noc1buffer_noc1encoder_req_mshrid};
-      req_mshrid[`CHIE_REQ_FLIT_TXNID_WIDTH-1 -: (`CHIE_REQ_FLIT_TXNID_WIDTH-`L15_MSHR_ID_WIDTH-`L15_THREADID_WIDTH)] = RNF_NID; 
       req_size = noc1buffer_noc1encoder_req_size;
       req_dest_l2_xpos = noc1buffer_noc1encoder_req_homeid[`PACKET_HOME_ID_X_MASK];
       req_dest_l2_ypos = noc1buffer_noc1encoder_req_homeid[`PACKET_HOME_ID_Y_MASK];
       req_dest_chipid = noc1buffer_noc1encoder_req_homeid[`PACKET_HOME_ID_CHIP_MASK];
-
-   end
-
-
 end
 
 // translate req_ -> msg_
 reg [`CHIE_REQ_FLIT_ADDR_WIDTH-1:0]    msg_address;
-reg [`NOC_X_WIDTH-1:0]                 msg_dest_l2_xpos;
-reg [`NOC_Y_WIDTH-1:0]                 msg_dest_l2_ypos;
-reg [`NOC_X_WIDTH-1:0]                 msg_dest_l2_xpos_new;
-reg [`NOC_Y_WIDTH-1:0]                 msg_dest_l2_ypos_new;
-wire [`NOC_X_WIDTH-1:0]                msg_dest_l2_xpos_compat;
-wire [`NOC_Y_WIDTH-1:0]                msg_dest_l2_ypos_compat;
-reg [`NOC_CHIPID_WIDTH-1:0]            msg_dest_chipid;
-reg [`NOC_FBITS_WIDTH-1:0]             msg_dest_fbits;
-reg [`NOC_FBITS_WIDTH-1:0]             msg_src_fbits;
 reg [`MSG_TYPE_WIDTH-1:0]              msg_type;
 reg [`CHIE_REQ_FLIT_OPCODE_WIDTH-1:0]  msg_type_chi;
 reg [`CHIE_REQ_FLIT_TXNID_WIDTH-1:0]   msg_mshrid;
-reg [`MSG_MESI_BITS-1:0]               msg_mesi;
 reg [`MSG_LAST_SUBLINE_WIDTH-1:0]      msg_last_subline;
-reg [`MSG_OPTIONS_1]                   msg_options_1;
-reg [`MSG_OPTIONS_2_]                  msg_options_2;
-reg [`MSG_OPTIONS_3_]                  msg_options_3;
 reg [`MSG_CACHE_TYPE_WIDTH-1:0]        msg_cache_type;
 reg [`MSG_SUBLINE_VECTOR_WIDTH-1:0]    msg_subline_vector;
 reg [`MSG_DATA_SIZE_WIDTH-1:0]         msg_data_size;
@@ -257,7 +216,6 @@ reg amo_req;
 always @ *
 begin
    msg_type = 0;
-   msg_mesi = 0;
    msg_last_subline = 0;
    msg_cache_type = 0;
    msg_subline_vector = 0; // always 0 for requests
@@ -266,23 +224,6 @@ begin
    msg_address = req_address;
    msg_mshrid = req_mshrid;
    msg_data_size = req_size;
-
-   // source are static
-   msg_src_fbits = `NOC_FBITS_L1;
-   // Set fbits for on-chip device access according to the fbits field in addr
-   // For interrupt controller access, hard code the fbits. This is DECADES_CHIP specific. 
-   // otherwise set fbits to 0 (target L2)
-   msg_dest_fbits = (noc1buffer_noc1encoder_req_address[39:33] == 7'b1110000) ?
-                   noc1buffer_noc1encoder_req_address[`ON_CHIP_DEV_FBITS] : `NOC_FBITS_L2;
-
-   // default value for a message, will be overwritten by interrupt reqs
-   msg_dest_l2_xpos = req_dest_l2_xpos;
-   msg_dest_l2_ypos = req_dest_l2_ypos;
-   msg_dest_chipid = req_dest_chipid;
-
-   // trin: removing latches
-   msg_dest_l2_xpos_new = 0;
-   msg_dest_l2_ypos_new = 0;
 
    msg_noncacheable = 0;
    msg_likelyshared = 0;
@@ -313,12 +254,14 @@ begin
       begin
          // this needs to be splitted into
          //  normal ld, ld nc, and prefetch ld
-         if (req_prefetch) begin
-         end
-         else if (req_nc) begin
-            // CHI ReadNoSnp
-         end
-         else begin
+         // prefetch and ld-nc unused in RNF atm
+         // if (req_pre fetch) begin
+         // end
+         // else
+         // if (req_nc) begin
+         //    // CHI ReadNoSnp
+         // end
+         // else begin
             msg_type_chi = `CHIE_READCLEAN; //`CHIE_READSHARED;    // ReadShared
             msg_noncacheable = req_nc;    // to SnpAttr ('non Snoopable')
             msg_likelyshared = 1'b1;
@@ -332,7 +275,7 @@ begin
             msg_lpid = 0;
             msg_expcompack = 1;
 
-         end
+         // end
 
       end
       `L15_NOC1_REQTYPE_IFILL_REQUEST:
@@ -347,16 +290,19 @@ begin
             msg_memattr[3] = 0; // Allocate
             msg_memattr[2] = ~req_nc; // Cacheable 
             // according to OP address spaces, dram_base:'h80000000, bootrom and debug base:'hFFF1000000   1111111111110000111111111111111111111111
-            //msg_memattr[1] = ((BOOT_REGION_BASE+BOOT_REGION_SIZE > msg_address &&  BOOT_REGION_BASE <= msg_address) || 
-            //                  (IO_REGION_BASE+IO_REGION_SIZE > msg_address &&  IO_REGION_BASE <= msg_address)) ? 'b1 : 'b0;  // Device: 0=normal(normal mem access), 1=Device
-            //// SET TO ZERO FOR NOW as slicc-HNF doesn't support ordered requests/read_receipts (which is specified to be supported with in CHI)
+`ifndef RNF_NO_ORDERED_IO
+            msg_memattr[1] = ((BOOT_REGION_BASE+BOOT_REGION_SIZE > msg_address &&  BOOT_REGION_BASE <= msg_address) ||
+                              (IO_REGION_BASE+IO_REGION_SIZE > msg_address &&  IO_REGION_BASE <= msg_address)) ? 'b1 : 'b0;  // Device: 0=normal(normal mem access), 1=Device
+`else
+            // RNF_NO_ORDERED_IO (gem5 cosim): the slicc HN-F sends no ReadReceipt, so no Device/ordered requests
             msg_memattr[1] = 'b0;
+`endif
             
             msg_memattr[0] = 0;  // Early Write Acknowledge (EWA)
             msg_order = (msg_memattr[1]) ? 2'b11 : 2'b00; // Request Order
          end
          else begin
-            msg_type_chi = `CHIE_READCLEAN; //`CHIE_READSHARED;    // ReadShared
+            msg_type_chi = `CHIE_READCLEAN;
             msg_noncacheable = req_nc;    // to SnpAttr ('non Snoopable')
             msg_likelyshared = 1'b1;
             msg_qos = `RNF_QOS_CLASS_MED;      // 
@@ -387,9 +333,12 @@ begin
          // MemAttr always 0011
          msg_memattr[3] = 0;        // Allocate?
          msg_memattr[2] = ~req_nc;  // Cacheable? NOTE: later with address mapping, might be to IO or memory(cacheable/noncach)
-         //msg_memattr[1] = !(CACHED_REGION_BASE+CACHED_REGION_SIZE > msg_address && CACHED_REGION_BASE <= msg_address);        // Device?: 0=normal(normal mem access), 1=Device   NOTE: later with address mapping, might be to IO
-         //// SET TO ZERO FOR NOW as slicc-HNF doesn't support ordered requests/read_receipts (which is specified to be supported with in CHI)
+`ifndef RNF_NO_ORDERED_IO
+         msg_memattr[1] = !(CACHED_REGION_BASE+CACHED_REGION_SIZE > msg_address && CACHED_REGION_BASE <= msg_address);        // Device?: 0=normal(normal mem access), 1=Device   NOTE: later with address mapping, might be to IO
+`else
+         // RNF_NO_ORDERED_IO (gem5 cosim): the slicc HN-F sends no ReadReceipt, so no Device/ordered requests
          msg_memattr[1] = 'b0;
+`endif
          
          
          msg_memattr[0] = 1;        // Early Write Acknowledge (EWA), ACK from HNF or endpoint?
@@ -718,7 +667,7 @@ begin
       end
       // Cacheable line reads always request a full 64B cacheline; the
       // responder uses address[5:4] from this TXREQ as the CriticalChunkID.
-      `CHIE_READSHARED, `CHIE_READUNIQUE, `CHIE_READCLEAN:
+      `CHIE_READUNIQUE, `CHIE_READCLEAN:
       begin
          msg_data_size_chi = `CHIE_SIZE64B;
       end
@@ -760,7 +709,7 @@ always @ *
 begin
    // ack logic to L1.5
    noc1encoder_noc1buffer_req_ack = 0;
-   if (noc1buffer_noc1encoder_req_val && channel_ready && (req_source == `L15_NOC1ENCODER_SOURCE_L15))
+   if (noc1buffer_noc1encoder_req_val && channel_ready)
       noc1encoder_noc1buffer_req_ack = 1'b1;
    else
       noc1encoder_noc1buffer_req_ack = 1'b0;

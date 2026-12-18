@@ -1,5 +1,41 @@
 # Model-based directed vs constrained-random generation
 
+## Current result (2026-11-30)
+
+Rerun on the current Murphi model and the 222-bin coverage model
+(`COVERAGE_MODEL.md`), both sides with `+USE_TRIGGERS` and coverage
+sampled on the executed-DRIVE-event axis:
+
+```
+                          DIRECTED                 RANDOM (10 seeds)
+  vectors                 218 (compressed set)     1,500 per seed
+  event alphabet          32 DRIVE event types     the same 32 (--match-dir)
+  functional bins         222/222                  best seed 204/222 (91.9%)
+  events to 100%          13,935                   never
+  race bins (42)          42/42                    20 to 26 per seed
+```
+
+No random seed reaches 92% of the bins. Directed covers every race bin of
+`cg_race_intersections`; random covers at most 26 of 42.
+
+Reproduce (about 1 h):
+
+    QUESTA=/path/to/questasim SEEDS=10 COUNT=1500 ./run_random_seeds.sh
+
+The directed side is `vectors_rnf_prefix_shared`
+(`gen_from_rnf_prefix_shared.py`, generated if absent); the random side is
+`gen_random_vectors.py --match-dir <directed set>`, whose alphabet is
+exactly the directed set's DRIVE event types. Results, including
+`convergence_summary.txt`, go to `convergence_out/`.
+
+The rest of this document is the original measurement of 2026-08-08. It
+used the earlier 436-bin coverage model, an 832-vector directed set and a
+25-event alphabet, so its numbers are not comparable with the table
+above. The analysis of why each method misses what it misses (sections 5
+and 6) is kept for reference.
+
+---
+
 Measured 2026-08-08 on the RN-F IP-level testbench. Both vector sets run
 through the identical harness (`run_convergence.sh`), the identical TB
 path (`replay_vector`), and an **alphabet-matched** event set, at

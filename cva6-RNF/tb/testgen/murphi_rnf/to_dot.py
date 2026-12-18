@@ -66,6 +66,9 @@ def make_dump_block(label):
     Put "rx_snp=";      Put rx_snp;        Put " ";
     Put "rx_owed=";     Put rx_resp_owed;  Put " ";
     Put "sw_q=";        Put sw_queue;      Put " ";
+    Put "lr_valid=";    Put lr_valid;      Put " ";
+    Put "tx_excl=";     Put tx_excl;       Put " ";
+    Put "tx_uc=";       Put tx_uc;         Put " ";
     Put "STATE_END\\n";
     """
 
@@ -128,11 +131,29 @@ def normalize_state_body(body):
     if not m: return None
     sw_q = m.group(1)
 
+    # The LR reservation.  Without it a ReadClean outstanding after an
+    # LR miss and one after a plain load miss were the same fingerprint,
+    # so BFS always laid the load path and no vector took the LR one.
+    m = re.search(r"lr_valid\s*:\s*(true|false)\b", body)
+    if not m: return None
+    lr_valid = m.group(1)
+
+    # Excl bit of the outstanding REQ: separates the SC upgrade's
+    # CleanUnique from a plain store's (same flits, same other vars).
+    m = re.search(r"tx_excl\s*:\s*(true|false)\b", body)
+    if not m: return None
+    tx_excl = m.group(1)
+
+    # ReadClean answered CompData_UC: fills UC, not SC, at the CompAck.
+    m = re.search(r"tx_uc\s*:\s*(true|false)\b", body)
+    if not m: return None
+    tx_uc = m.group(1)
+
     return (
         f"l1={l1} tx_op={tx_op} tx_phase={tx_phase} "
         f"tx_expack={tx_expack} "
         f"rx_snp={rx_snp} rx_owed={rx_owed} "
-        f"sw_q={sw_q}"
+        f"sw_q={sw_q} lr_valid={lr_valid} tx_excl={tx_excl} tx_uc={tx_uc}"
     )
 
 
@@ -167,6 +188,9 @@ def state_short(s):
     if m and m.group(1) != "rx_None":    parts.append(m.group(1).replace("rx_", "S:"))
     m = re.search(r"sw_q=(sw_\w+)", s)
     if m and m.group(1) != "sw_None":    parts.append(m.group(1).replace("sw_", "Q:"))
+    if "lr_valid=true" in s:             parts.append("RSV")
+    if "tx_excl=true" in s:              parts.append("EXCL")
+    if "tx_uc=true" in s:                parts.append("UCDATA")
     return "|".join(parts) or "init"
 
 

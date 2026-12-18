@@ -110,7 +110,10 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 // alias-W=0 when L15 is: 32KB, 512 entries(=cachelines), 4-way, 64-byte cachelined
 // NOTE: if entry-number per way is not increased(=128), L15_WMT_EXTENDED_ALIAS must be undefined 
 //`define L15_WMT_EXTENDED_ALIAS
-`define L15_WMT_ALIAS_WIDTH $clog2(`L15_NUM_WAY_ENTRIES/`L1D_NUM_WAY_ENTRIES)
+// Alias bits = L1.5 set-index bits above the L1D set index. With 64B L1.5 lines and
+// 16B L1D lines the ratio must use bytes per way, not set counts: 32KB/4-way L1.5
+// (128 x 64B = 8KB/way) vs 8KB/4-way L1D (128 x 16B = 2KB/way) -> 2 bits, addr[12:11].
+`define L15_WMT_ALIAS_WIDTH $clog2((`L15_NUM_WAY_ENTRIES*`L15_CACHELINE_BYTES)/(`L1D_NUM_WAY_ENTRIES*(`CONFIG_L1D_CACHELINE_WIDTH/8)))
 
 
 `define L15_MESI_STATE_WIDTH 2

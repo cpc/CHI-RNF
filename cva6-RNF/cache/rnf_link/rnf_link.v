@@ -107,17 +107,6 @@ module rnf_link `RNF_PARAM
         mshr_txrsp_bypass_resperr_s1,
         mshr_txrsp_bypass_dbid_s1,
         mshr_txrsp_bypass_tracetag_s1,
-        // from mshr qos
-        qos_txrsp_retryack_valid_s1,
-        qos_txrsp_retryack_qos_s1,
-        qos_txrsp_retryack_tgtid_s1,
-        qos_txrsp_retryack_txnid_s1,
-        qos_txrsp_retryack_pcrdtype_s1,
-        qos_txrsp_retryack_tracetag_s1,
-        qos_txrsp_pcrdgnt_valid_s2,
-        qos_txrsp_pcrdgnt_qos_s2,
-        qos_txrsp_pcrdgnt_tgtid_s2,
-        qos_txrsp_pcrdgnt_pcrdtype_s2,
         // from mshr
         mshr_txrsp_valid_sx1_q,
         mshr_txrsp_qos_sx1,
@@ -172,8 +161,6 @@ module rnf_link `RNF_PARAM
         txrspflit,
         txrspflitpend,
         // to mshr
-        txrsp_mshr_retryack_won_s1,
-        txrsp_mshr_pcrdgnt_won_s2,
         txrsp_mshr_won_sx1,
         txrsp_cache_crd_avail,
         txreq_mshr_won_sx1,
@@ -206,6 +193,7 @@ module rnf_link `RNF_PARAM
         dbf_txdat_be_sx1,
         dbf_txdat_pe_sx1,
         dbf_txdat_valid_sx1,
+        txdat_full_transfer,
 
         // RXSNP
         rxsnpflitv,
@@ -235,7 +223,8 @@ module rnf_link `RNF_PARAM
         RXLINKACTIVEACK,
         TXACTIVE,
         RXACTIVE,
-        tx_active_ready
+        tx_active_ready,
+        tx_link_busy
 
     );
     //inputs
@@ -307,16 +296,6 @@ module rnf_link `RNF_PARAM
     input wire [`CHIE_RSP_FLIT_RESPERR_WIDTH-1:0]     mshr_txrsp_bypass_resperr_s1;
     input wire [`CHIE_RSP_FLIT_DBID_WIDTH-1:0]        mshr_txrsp_bypass_dbid_s1;
     input wire [`CHIE_RSP_FLIT_TRACETAG_WIDTH-1:0]    mshr_txrsp_bypass_tracetag_s1;
-    input wire                                        qos_txrsp_retryack_valid_s1;
-    input wire [`CHIE_RSP_FLIT_QOS_WIDTH-1:0]         qos_txrsp_retryack_qos_s1;
-    input wire [`CHIE_RSP_FLIT_TGTID_WIDTH-1:0]       qos_txrsp_retryack_tgtid_s1;
-    input wire [`CHIE_RSP_FLIT_TXNID_WIDTH-1:0]       qos_txrsp_retryack_txnid_s1;
-    input wire [`CHIE_RSP_FLIT_PCRDTYPE_WIDTH-1:0]    qos_txrsp_retryack_pcrdtype_s1;
-    input wire [`CHIE_RSP_FLIT_TRACETAG_WIDTH-1:0]    qos_txrsp_retryack_tracetag_s1;
-    input wire                                        qos_txrsp_pcrdgnt_valid_s2;
-    input wire [`CHIE_RSP_FLIT_QOS_WIDTH-1:0]         qos_txrsp_pcrdgnt_qos_s2;
-    input wire [`CHIE_RSP_FLIT_TGTID_WIDTH-1:0]       qos_txrsp_pcrdgnt_tgtid_s2;
-    input wire [`CHIE_RSP_FLIT_PCRDTYPE_WIDTH-1:0]    qos_txrsp_pcrdgnt_pcrdtype_s2;
     input wire                                        mshr_txrsp_valid_sx1_q;
     input wire [`CHIE_RSP_FLIT_QOS_WIDTH-1:0]         mshr_txrsp_qos_sx1;
     input wire [`CHIE_RSP_FLIT_TGTID_WIDTH-1:0]       mshr_txrsp_tgtid_sx1;
@@ -344,6 +323,7 @@ module rnf_link `RNF_PARAM
     input wire [1:0]                                  dbf_txdat_pe_sx1;
     input wire [`CHI_CACHE_BE_WIDTH-1:0]              dbf_txdat_be_sx1;
     input wire                                        dbf_txdat_valid_sx1;
+    input wire                                        txdat_full_transfer;
 
     //outputs
     // RXRSP
@@ -381,8 +361,6 @@ module rnf_link `RNF_PARAM
     output wire                                       txrspflitv;
     output wire [`CHIE_RSP_FLIT_RANGE]                txrspflit;
     output wire                                       txrspflitpend;
-    output wire                                       txrsp_mshr_retryack_won_s1;
-    output wire                                       txrsp_mshr_pcrdgnt_won_s2;
     output wire                                       txrsp_mshr_won_sx1;
     output wire                                       txrsp_cache_crd_avail;    // added for RNF
     output wire                                       txreq_mshr_won_sx1;
@@ -424,6 +402,7 @@ module rnf_link `RNF_PARAM
     output wire                                         TXACTIVE;
     input wire                                          RXACTIVE;   
     input wire                                          tx_active_ready;  // TXLINKACTIVEREQ can be asserted
+    input wire                                          tx_link_busy;     // TX link needed: transactions/snoops in progress
     
     wire tx_ready;  
     wire [2:0]  tx_lcredits_used;        // if all L-credits are returned to receiver
@@ -442,6 +421,7 @@ module rnf_link `RNF_PARAM
                             .TXACTIVE                                       (TXACTIVE),
                             .RXACTIVE                                       (RXACTIVE),
                             .tx_active_ready                                (tx_active_ready),
+                            .tx_link_busy                                   (tx_link_busy),
                             .tx_ready                                       (tx_ready),
                             .tx_lcredits_used                               (tx_lcredits_used),
                             .rx_ready                                       (rx_ready),
@@ -571,16 +551,6 @@ module rnf_link `RNF_PARAM
                             .mshr_txrsp_bypass_resperr_s1                       (mshr_txrsp_bypass_resperr_s1       ),
                             .mshr_txrsp_bypass_dbid_s1                          (mshr_txrsp_bypass_dbid_s1          ),
                             .mshr_txrsp_bypass_tracetag_s1                      (mshr_txrsp_bypass_tracetag_s1      ),
-                            .qos_txrsp_retryack_valid_s1                    (1'b0),//(qos_txrsp_retryack_valid_s1    ),
-                            .qos_txrsp_retryack_qos_s1                      (qos_txrsp_retryack_qos_s1      ),
-                            .qos_txrsp_retryack_tgtid_s1                    (qos_txrsp_retryack_tgtid_s1    ),
-                            .qos_txrsp_retryack_txnid_s1                    (qos_txrsp_retryack_txnid_s1    ),
-                            .qos_txrsp_retryack_pcrdtype_s1                 (qos_txrsp_retryack_pcrdtype_s1 ),
-                            .qos_txrsp_retryack_tracetag_s1                 (qos_txrsp_retryack_tracetag_s1 ),
-                            .qos_txrsp_pcrdgnt_valid_s2                     (1'b0),//(qos_txrsp_pcrdgnt_valid_s2     ),
-                            .qos_txrsp_pcrdgnt_qos_s2                       (qos_txrsp_pcrdgnt_qos_s2       ),
-                            .qos_txrsp_pcrdgnt_tgtid_s2                     (qos_txrsp_pcrdgnt_tgtid_s2     ),
-                            .qos_txrsp_pcrdgnt_pcrdtype_s2                  (qos_txrsp_pcrdgnt_pcrdtype_s2  ),
                             .mshr_txrsp_valid_sx1_q                         (mshr_txrsp_valid_sx1_q         ),
                             .mshr_txrsp_qos_sx1                             (mshr_txrsp_qos_sx1             ),
                             .mshr_txrsp_tgtid_sx1                           (mshr_txrsp_tgtid_sx1           ),
@@ -593,8 +563,6 @@ module rnf_link `RNF_PARAM
                             .txrspflitv                                     (txrspflitv                     ),
                             .txrspflit                                      (txrspflit                      ),
                             .txrspflitpend                                  (txrspflitpend                  ),
-                            .txrsp_mshr_retryack_won_s1                     (txrsp_mshr_retryack_won_s1     ),
-                            .txrsp_mshr_pcrdgnt_won_s2                      (txrsp_mshr_pcrdgnt_won_s2      ),
                             .txrsp_mshr_won_sx1                             (txrsp_mshr_won_sx1             ),
                             .txrsp_mshr_bypass_won_s1                       (txrsp_mshr_bypass_won_s1       ),
                             .txrsp_cache_crd_avail                          (txrsp_cache_crd_avail          ),
@@ -623,6 +591,7 @@ module rnf_link `RNF_PARAM
                             .dbf_txdat_be_sx1                               (dbf_txdat_be_sx1                  ),
                             .dbf_txdat_pe_sx1                               (dbf_txdat_pe_sx1                  ),
                             .dbf_txdat_valid_sx1                            (dbf_txdat_valid_sx1               ),
+                            .txdat_full_transfer                            (txdat_full_transfer               ),
                             .txdatflitv                                     (txdatflitv                        ),
                             .txdatflit                                      (txdatflit                         ),
                             .txdatflitpend                                  (txdatflitpend                     ),

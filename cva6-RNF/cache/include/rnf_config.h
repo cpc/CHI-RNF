@@ -22,6 +22,7 @@
 `define RNF_WAY_WIDTH 2 //$clog(`RNF_WAY_COUNT)
 `define RNF_MSHR_COUNT 2
 
-// Uncomment RNF_WMT_EXTENDED_ALIAS if: Set-count = (size/64B)/way-count > 128
-//`define RNF_WMT_EXTENDED_ALIAS
+// RNF_WMT_EXTENDED_ALIAS is needed whenever one L1.5 way (64B lines) spans more
+// address space than one L1D way (16B lines): 8KB vs 2KB already at 32KB/4-way.
+`define RNF_WMT_EXTENDED_ALIAS
 

@@ -34,6 +34,7 @@ module rnf_link_handshake_ctl  `RNF_PARAM
         RXACTIVE,
 
         tx_active_ready,
+        tx_link_busy,
         tx_ready,
         tx_lcredits_used,
         rx_ready,
@@ -53,6 +54,7 @@ module rnf_link_handshake_ctl  `RNF_PARAM
     input wire RXACTIVE;
     
     input wire tx_active_ready;                 // Signal to show that TXLINKACTIVEREQ can be asserted
+    input wire tx_link_busy;                    // RN-F has transactions/snoops in progress: TX link is needed
     output wire tx_ready;                       // Indicate that TX flits can be sent   
     input wire [2:0] tx_lcredits_used;          // if all L-credits are returned to receivers
 
@@ -67,14 +69,20 @@ module rnf_link_handshake_ctl  `RNF_PARAM
     reg [1:0] rx_state;
     reg [1:0] rx_state_next;
 
-    reg tx_active;
+    // TX link wanted: enabled by the core, or the RN-F has work in progress, or the other side
+    // has activated our RX link from the stable Stop/Stop state (CHI-E 14.6: the TX link must
+    // then also activate).  rx_wakeup_q holds that last request until the TX link reaches Run.
+    reg rx_wakeup_q;
+    wire tx_link_req = tx_active_ready || tx_link_busy || rx_wakeup_q;
 
     reg tx_ready_s;
     reg rx_ready_s;
 
     assign TXLINKACTIVEREQ = (tx_state == `CHIE_TXLA_ACTIVATE || tx_state == `CHIE_TXLA_RUN);
     assign RXLINKACTIVEACK = rx_active_ack;
-    assign TXACTIVE = tx_active;
+    // TXSACTIVE: transactions or snoops in progress (CHI-E 14.7); tx_link_busy also
+    // requests the TX link, as 14.7.2 requires of a component asserting TXSACTIVE
+    assign TXACTIVE = tx_link_busy;
 
     assign tx_ready = tx_ready_s;
     assign rx_ready = rx_ready_s;
@@ -91,15 +99,23 @@ module rnf_link_handshake_ctl  `RNF_PARAM
         end
     end
 
+    always @ (posedge clk or posedge rst) begin
+        if (rst)
+            rx_wakeup_q <= 1'b0;
+        else if (tx_state == `CHIE_TXLA_RUN)
+            rx_wakeup_q <= 1'b0;
+        else if (rx_state == `CHIE_RXLA_STOP && RXLINKACTIVEREQ)
+            rx_wakeup_q <= 1'b1;
+    end
+
 
     always @ (*) begin : tx_active_control
     
         tx_state_next = `CHIE_TXLA_STOP;
-        tx_active = 'b0;
         tx_ready_s = 'b0;
 
         if (tx_state == `CHIE_TXLA_STOP) begin
-            if(tx_active_ready) begin
+            if(tx_link_req) begin
                 tx_state_next = `CHIE_TXLA_ACTIVATE;
             end
         end
@@ -108,7 +124,7 @@ module rnf_link_handshake_ctl  `RNF_PARAM
             if (TXLINKACTIVEACK) begin
                 tx_state_next = `CHIE_TXLA_RUN;
             end
-            else if (!tx_active_ready) begin
+            else if (!tx_link_req) begin
                 tx_state_next = `CHIE_TXLA_DEACTIVATE;
             end
             else begin
@@ -117,9 +133,9 @@ module rnf_link_handshake_ctl  `RNF_PARAM
         end
 
         else if (tx_state == `CHIE_TXLA_RUN) begin
-            tx_active = 'b1;
             tx_ready_s = 'b1;
-            if(!tx_active_ready) begin
+            // Deactivate only with nothing left to send (CHI-E 14.5)
+            if(!tx_link_req) begin
                 tx_state_next = `CHIE_TXLA_DEACTIVATE;
             end
             else begin
@@ -128,14 +144,13 @@ module rnf_link_handshake_ctl  `RNF_PARAM
         end
 
         else if (tx_state == `CHIE_TXLA_DEACTIVATE) begin
+            // tx_ready stays 0: no protocol flits, the TX channels return every
+            // held L-credit with LCrdReturn flits (CHI-E 14.5)
             if((tx_lcredits_used == 3'b111) && !TXLINKACTIVEACK) begin
                 tx_state_next = `CHIE_TXLA_STOP;
-                tx_ready_s = 'b0;
             end
             else begin
                 tx_state_next = `CHIE_TXLA_DEACTIVATE;
-                tx_active = 'b1;
-                tx_ready_s = 'b1;
             end
         end
     end

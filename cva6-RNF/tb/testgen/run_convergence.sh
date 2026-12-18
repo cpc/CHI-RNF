@@ -36,7 +36,12 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 TB_DIR="$(cd "$HERE/.." && pwd)"
 BUILD="$TB_DIR/questa_build"
 
-QUESTA="${QUESTA:-${QUESTA_HOME:-/home/dmk/fedora/questa_24/questasim}}"
+QUESTA="${QUESTA:-${QUESTA_HOME:-}}"
+[[ -n "$QUESTA" && -x "$QUESTA/bin/vsim" ]] \
+    || { echo "set QUESTA (or QUESTA_HOME) to the Questa install holding bin/vsim" >&2; exit 2; }
+# bin/vsim may otherwise start the 32-bit kernel (missing libXext etc.): every
+# vector then "fails" with 0 events executed.
+export MTI_VCO_MODE="${MTI_VCO_MODE:-64}"
 VEC_DIR="${VEC_DIR:-$HERE/vectors_rnf_random}"
 [[ "$VEC_DIR" = /* ]] || VEC_DIR="$HERE/$VEC_DIR"
 # Was BATCH given explicitly?  The default below would otherwise make
@@ -73,7 +78,9 @@ run_one() {
             -coverage -onfinish stop "work.$OPT_TOP" +VECTOR="$vec" $EXTRA_PLUSARGS \
             -do "run -all; coverage save $WORK/logs/$base.ucdb; quit -f;" \
         > "$WORK/logs/$base.log" 2>&1
-    if grep -q '\*\* Error: \[MEM_ORACLE\]\|SNP_MON.*violation' "$WORK/logs/$base.log"; then
+    # no-ack-timeout: the L1.5 stopped accepting core requests.  The
+    # replay still prints "done:", so it must be caught before that test.
+    if grep -q '\*\* Error: \[MEM_ORACLE\]\|SNP_MON.*violation\|no-ack-timeout' "$WORK/logs/$base.log"; then
         echo FAIL > "$WORK/logs/$base.result"
     elif grep -q '\[REPLAY\] === .* done:' "$WORK/logs/$base.log"; then
         echo PASS > "$WORK/logs/$base.result"
@@ -161,8 +168,10 @@ while (( i < N )); do
         # units.  Anchored, because a bare /^l15/ also matches l15_csm,
         # l15_hmc and l15_home_encoder and inflates the denominator.
         /^=== Design Unit:/ { du=$4; sub(/^work\./,"",du)
-            keep = (du ~ /^(l15_pipeline|rx_control|txreq_encoder|response_encoder|request_register|l15_mshr|noc1buffer|noc2decoder|noc3buffer|l15|l15_wrap)$/) \
-                || (du ~ /^rnf_link/) || (du ~ /^(rf_l15|sram_l15|bram_1rw)/) }
+            # Current RTL names (rnf_*); the l15_* / noc*buffer names are the
+            # paper-era ones and match only part of the current design.
+            keep = (du ~ /^(rnf_pipeline|rx_control|txreq_encoder|response_encoder|request_register|rnf_mshr|req_buffer|rx_buffer|rx_decoder|rnf_cache|rnf_cache_wrap)$/) \
+                || (du ~ /^rnf_link/) || (du ~ /^(rf_rnf_|sram_rnf_|bram_1rw)/) }
         /^ *Statements/ && keep { t+=$2; h+=$3 }
         END { print h, t }')
 

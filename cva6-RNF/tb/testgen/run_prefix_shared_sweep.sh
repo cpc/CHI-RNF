@@ -95,13 +95,10 @@ run_one() {
     fi
 
     cd "$BUILD" >/dev/null || return 1
-    # -sv_seed random gives each vsim a different $urandom stream so
-    # that the amo_rotate_idx initial value diversifies across runs,
-    # exercising all 8 AtomicLoad_* / AtomicStore_* CHI-opcode variants
-    # instead of concentrating on ADD (idx=0).
+    # No -sv_seed random: the replay derives the AMO variant from the
+    # vector name, so a run is reproducible (same as run_all_rnf.sh).
     timeout --kill-after=5s "$PER_HUB_TIMEOUT"s \
         "$QUESTA/bin/vsim" -c -t 10ps -suppress 3009 -suppress 12110 \
-            -sv_seed random \
             $cov_arg "work.$OPT_TOP" \
             +VECTOR="$vec" $EXTRA_PLUSARGS \
             -do "run -all; $cov_save quit -f;" \
@@ -115,6 +112,12 @@ run_one() {
         # Match ONLY the $error prefix — the benign WV_PROBE info line
         # "MEM_ORACLE check delivered" also contains the substring.
         echo "FAIL" > "$result_file"
+    elif grep -qE '^# \*\* (Error|Fatal)' "$log"; then
+        echo "FAIL" > "$result_file"     # any other $error/$fatal
+    elif grep -q 'no-ack-timeout' "$log"; then
+        # The L1.5 stopped acknowledging a request (hang), as in
+        # run_all_rnf.sh; the replay may still have reached "done".
+        echo "HANG" > "$result_file"
     elif grep -q '\[REPLAY\] === .* done:' "$log"; then
         echo "PASS" > "$result_file"
     else
@@ -136,7 +139,7 @@ N=${#VECTORS[@]}
 echo "[prefix_shared] $N hub-mega-vector(s), batch=$BATCH_SIZE, parallel=$PAR_JOBS, timeout=${PER_HUB_TIMEOUT}s"
 echo "[prefix_shared] logs -> $LOG_DIR/"
 
-total_pass=0; total_fail=0; total_timeout=0
+total_pass=0; total_fail=0; total_hang=0; total_timeout=0
 batch_idx=0
 
 for (( i = 0; i < N; i += BATCH_SIZE )); do
@@ -149,22 +152,24 @@ for (( i = 0; i < N; i += BATCH_SIZE )); do
     printf '%s\n' "${batch[@]}" | \
         xargs -n1 -P "$PAR_JOBS" -I{} bash -c 'run_one "$@"' _ {}
 
-    bp=0; bf=0; bt=0
+    bp=0; bf=0; bh=0; bt=0
     for vec in "${batch[@]}"; do
         base=$(basename "$vec" .txt)
         r=$(cat "$LOG_DIR/$base.result" 2>/dev/null)
         case "$r" in
             PASS)    bp=$((bp+1));;
             FAIL)    bf=$((bf+1));;
+            HANG)    bh=$((bh+1));;
             TIMEOUT) bt=$((bt+1));;
             *)       bf=$((bf+1));;
         esac
     done
     total_pass=$((total_pass + bp))
     total_fail=$((total_fail + bf))
+    total_hang=$((total_hang + bh))
     total_timeout=$((total_timeout + bt))
     t1=$(date +%s)
-    echo "[batch $batch_idx] PASS=$bp FAIL=$bf TIMEOUT=$bt  (elapsed $((t1 - t0))s)"
+    echo "[batch $batch_idx] PASS=$bp FAIL=$bf HANG=$bh TIMEOUT=$bt  (elapsed $((t1 - t0))s)"
 done
 
 echo
@@ -172,16 +177,17 @@ echo "[prefix_shared] DONE"
 echo "  total   $N"
 echo "  PASS    $total_pass"
 echo "  FAIL    $total_fail"
+echo "  HANG    $total_hang"
 echo "  TIMEOUT $total_timeout"
 
 # ── Coverage merge ──────────────────────────────────────────────────
 if [[ "$COVERAGE" == "1" ]]; then
     echo "[prefix_shared] merging UCDBs..."
-    find "$LOG_DIR" -maxdepth 1 -name '*.ucdb' > /tmp/prefix_ucdb_list.txt
-    n_ucdbs=$(wc -l < /tmp/prefix_ucdb_list.txt)
+    find "$LOG_DIR" -maxdepth 1 -name '*.ucdb' > "$LOG_DIR/ucdb_list.txt"
+    n_ucdbs=$(wc -l < "$LOG_DIR/ucdb_list.txt")
     if (( n_ucdbs > 0 )); then
         (cd "$BUILD" && \
-         xargs -a /tmp/prefix_ucdb_list.txt \
+         xargs -a "$LOG_DIR/ucdb_list.txt" \
              "$QUESTA/bin/vcover" merge -out "$MERGED_UCDB" 2>&1 | tail -2)
         echo "[prefix_shared] merged -> $MERGED_UCDB  ($n_ucdbs UCDBs)"
     fi

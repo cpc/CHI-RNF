@@ -1083,6 +1083,9 @@ begin
                 else if ((fetch_is_pcx_atomic_instruction_s1 && (predecode_reqtype_s1 != `L15_REQTYPE_AMO_SC))
                     || fetch_is_pcx_storenc_instruction_s1 || fetch_is_pcx_loadnc_instruction_s1)
                     fetch_state_next_s1 = `L15_FETCH_STATE_PCX_INVAL_2;
+                // AMO_SC: NORMAL = L1D invalidation of the SC's 16B block, PCX_WRITEBACK_DONE = the SC
+                else if (fetch_is_pcx_atomic_instruction_s1 && (predecode_reqtype_s1 == `L15_REQTYPE_AMO_SC))
+                    fetch_state_next_s1 = `L15_FETCH_STATE_PCX_WRITEBACK_DONE;
                 else if (fetch_is_noc2_data_invalidation_s1)
                     fetch_state_next_s1 = `L15_FETCH_STATE_CPX_INVAL_2;
                 else if (fetch_is_noc2_instruction_invalidation_s1)
@@ -1528,10 +1531,30 @@ begin
             end
         end
 
-        `L15_REQTYPE_AMO_SC: 
+        `L15_REQTYPE_AMO_SC:
+        if (fetch_state_s1 == `L15_FETCH_STATE_NORMAL)
         begin
-            begin 
-            // Store Conditional
+            // SC pass 1: invalidate the L1D copy of the SC's 16B block (WMT demap + CPX INVAL).
+            // The SC updates only the L1.5, and CVA6 ignores inval bits on the ATOMIC_RES, so a
+            // block refilled into the L1D after the LR walk (e.g. by a speculative load of the
+            // CAS retry path) would otherwise stay stale after a successful SC. Pass 2
+            // (PCX_WRITEBACK_DONE) is PCX-only, so nothing can be interleaved; the MSHR stalls are
+            // taken here so pass 2 never stalls with NOC2 locked out.
+            decoder_stall_on_matched_bypassed_index_s1 = 1'b1;
+            decoder_stall_on_matched_mshr_s1 = 1'b1;
+            decoder_stall_on_mshr_allocation_s1 = 1'b1;
+            decoder_mshr_allocation_type_s1 = `L15_MSHR_ID_ST;
+            decoder_dtag_operation_s1 = `L15_DTAG_OP_READ;
+            decoder_mesi_read_op_s1 = `L15_S2_MESI_READ;
+            decoder_wmt_read_op_s1 = `L15_WMT_READ;
+            decoder_wmt_write_op_s1 = `L15_WMT_DEMAP_TAGCHECK_WAY_IF_MES;
+            decoder_wmt_compare_op_s1 = `L15_WMT_COMPARE_TAGCHECK;
+            decoder_cpx_operation_s1 = `L15_CPX_GEN_INVALIDATION_IF_TAGCHECK_MES_AND_WAYMAP_VALID;
+        end
+        else
+        begin
+            begin
+            // Store Conditional (pass 2)
                 decoder_pcx_ack_stage_s1 = `L15_ACK_STAGE_S1;
                 decoder_stall_on_matched_bypassed_index_s1 = 1'b1;
                 decoder_stall_on_matched_mshr_s1 = 1'b1;
@@ -1728,10 +1751,7 @@ begin
                 decoder_mesi_write_op_s1 = `L15_S3_MESI_INVALIDATE_TAGCHECK_WAY_IF_MES;
                 decoder_lrsc_flag_write_op_s1 = `L15_S2_LRSC_FLAG_CLEAR_TAGCHECK_WAY;
                 decoder_lruarray_write_op_s1 = `L15_LRU_INVALIDATE_IF_TAGCHECK_WAY_IS_MES;
-                if (predecode_is_last_inval_s1)
-                    decoder_noc3_operation_s1 = `L15_NOC3_GEN_INVAL_ACK_FROM_DCACHE;
-                else
-                    decoder_noc3_operation_s1 = `L15_NOC3_GEN_INVAL_ACK_IF_TAGCHECK_M_FROM_DCACHE;
+                decoder_noc3_operation_s1 = `L15_NOC3_GEN_INVAL_ACK_FROM_DCACHE;
                 decoder_csm_op_s1 = `L15_CSM_OP_EVICT_IF_M;
             end
         end
@@ -1757,10 +1777,7 @@ begin
             begin
                 decoder_mesi_write_op_s1 = `L15_S3_MESI_WRITE_TAGCHECK_WAY_S_IF_ME;
                 decoder_lrsc_flag_write_op_s1 = `L15_S2_LRSC_FLAG_CLEAR_TAGCHECK_WAY;
-                if (predecode_is_last_inval_s1)
-                    decoder_noc3_operation_s1 = `L15_NOC3_GEN_DOWNGRADE_ACK_FROM_DCACHE;
-                else
-                    decoder_noc3_operation_s1 = `L15_NOC3_GEN_DOWNGRADE_ACK_IF_TAGCHECK_M_FROM_DCACHE;
+                decoder_noc3_operation_s1 = `L15_NOC3_GEN_DOWNGRADE_ACK_FROM_DCACHE;
             end
         end
 
@@ -2744,6 +2761,28 @@ reg [`L15_UNPARAM_1_0] tagcheck_state_s2;
 reg tagcheck_state_me_s2;
 reg tagcheck_state_mes_s2;
 reg tagcheck_state_s_s2;
+////////////////////////
+// Last-LR reservation register
+////////////////////////
+// Sub-block of the most recent LR (set on the ACKDT_LR fill): an SC passes only if
+// the way's lrsc flag is set AND it matches, so an older LR's reservation is dead.
+reg last_lr_val;
+reg [`L15_PADDR_WIDTH-1:4] last_lr_addr;
+always @ (posedge clk)
+begin
+    if (!rst_n)
+    begin
+        last_lr_val  <= 1'b0;
+        last_lr_addr <= {(`L15_PADDR_WIDTH-4){1'b0}};
+    end
+    else if ((lrsc_flag_write_op_s2 == `L15_S2_LRSC_FLAG_SET_LRU_WAY) && val_s2 && !stall_s2)
+    begin
+        last_lr_val  <= 1'b1;
+        last_lr_addr <= address_s2[`L15_PADDR_WIDTH-1:4];
+    end
+end
+wire last_lr_match_s2 = last_lr_val && (last_lr_addr == address_s2[`L15_PADDR_WIDTH-1:4]);
+
 reg tagcheck_state_m_s2;
 reg tagcheck_state_e_s2;
 reg [`L15_WAY_MASK] tagcheck_way_s2;
@@ -2810,7 +2849,8 @@ begin
         // 64B: each way stores {sub_blk_id[1:0], lrsc_flag} = 3 bits
         // match requires both the flag bit set AND sub_blk_id == address[5:4]
         if (tagcheck_val_s2 == 1'b1 && tagcheck_way_s2 == way[`L15_WAY_MASK]) begin
-            tagcheck_lrsc_flag_s2 = ( (lrsc_flag_l15_dout_s2[`L15_LRSC_ENTRY_WIDTH*way] && (lrsc_flag_l15_dout_s2[`L15_LRSC_ENTRY_WIDTH*way+1 +: 2] == address_s2[5:4]) ) );
+            // ... and the sub-block must be the most recent LR's (last_lr_match_s2)
+            tagcheck_lrsc_flag_s2 = ( (lrsc_flag_l15_dout_s2[`L15_LRSC_ENTRY_WIDTH*way] && (lrsc_flag_l15_dout_s2[`L15_LRSC_ENTRY_WIDTH*way+1 +: 2] == address_s2[5:4]) ) ) && last_lr_match_s2;
         end
 
         if (tagcheck_val_s2 == 1'b1 && tagcheck_way_s2 == way[`L15_WAY_MASK]) begin
@@ -3663,7 +3703,10 @@ for (thrd=0; thrd<`L15_NUM_THREADS; thrd=thrd+1) begin
 `ifdef PITON_ASIC_RTL
     stbuf_compare_address_match_s3[thrd] = mshr_st_address_array[thrd][`L15_CACHE_INDEX_MASK] == cache_index_s3;
 `else
-    stbuf_compare_address_match_s3[thrd] = mshr_st_address_array[thrd][`L15_PADDR_HI:4] == address_s3[`L15_PADDR_HI:4];
+    // Match at 64B line granularity: the invalidation/eviction walks issue the
+    // SM->IM store-MSHR update on pass 0 (sub-block 0 address), so a 16B
+    // compare ([HI:4]) misses a pending upgrade store to sub-blocks 1-3.
+    stbuf_compare_address_match_s3[thrd] = mshr_st_address_array[thrd][`L15_PADDR_HI:6] == address_s3[`L15_PADDR_HI:6];
 `endif
     stbuf_compare_match_s3[thrd] = mshr_val_array[thrd][`L15_MSHR_ID_ST] 
                                 && (mshr_st_state_array[thrd] == `L15_MESI_TRANSITION_STATE_SM) 
@@ -4854,27 +4897,11 @@ begin
             noc3_address_s3 = address_s3;
             noc3_homeid_source_s3 = `L15_HOMEID_SRC_NOC2_SOURCE;
         end
-        `L15_NOC3_GEN_INVAL_ACK_IF_TAGCHECK_M_FROM_DCACHE:
-        begin
-            noc3_req_val_s3 = val_s3 && (tagcheck_state_m_s3 || (l2_miss_s3 && tagcheck_state_mes_s3));
-            noc3_type_s3 = `L15_NOC3_REQTYPE_INVAL_ACK;
-            noc3_with_data_s3 = 1;
-            noc3_address_s3 = address_s3;
-            noc3_homeid_source_s3 = `L15_HOMEID_SRC_NOC2_SOURCE;
-        end
         `L15_NOC3_GEN_DOWNGRADE_ACK_FROM_DCACHE:
         begin
             noc3_req_val_s3 = val_s3;
             noc3_type_s3 = `L15_NOC3_REQTYPE_DOWNGRADE_ACK;
             noc3_with_data_s3 = tagcheck_state_m_s3 || (l2_miss_s3 && tagcheck_state_mes_s3);
-            noc3_address_s3 = address_s3;
-            noc3_homeid_source_s3 = `L15_HOMEID_SRC_NOC2_SOURCE;
-        end
-        `L15_NOC3_GEN_DOWNGRADE_ACK_IF_TAGCHECK_M_FROM_DCACHE:
-        begin
-            noc3_req_val_s3 = val_s3 && (tagcheck_state_m_s3 || (l2_miss_s3 && tagcheck_state_mes_s3));
-            noc3_type_s3 = `L15_NOC3_REQTYPE_DOWNGRADE_ACK;
-            noc3_with_data_s3 = 1;
             noc3_address_s3 = address_s3;
             noc3_homeid_source_s3 = `L15_HOMEID_SRC_NOC2_SOURCE;
         end

@@ -49,6 +49,21 @@
 ---------------------------------------------------------------------------
 
 ---------------------------------------------------------------------------
+-- RTL features (the testbench's switches are in tb/rnf_ip_features.svh)
+---------------------------------------------------------------------------
+-- This copy models master's RTL (the NorCAS'26 version): a store to an SC
+-- line, CBO.zero and an SC upgrade use ReadUnique (CleanUnique is
+-- commented out in txreq_encoder.v), LR is a plain ReadUnique (no CHI
+-- exclusives), and a non-cacheable load sends nothing on CHI (the
+-- LD_REQUEST nc branch of txreq_encoder.v is empty, the L1.5 waits
+-- forever).  rnf-dev sets all three to true.
+
+Const
+  RTL_CLEANUNIQUE : false;  -- store upgrade of an SC line -> CleanUnique
+  RTL_EXCLUSIVE   : false;  -- LR -> exclusive ReadClean, SC -> exclusive CleanUnique
+  RTL_READNOSNP   : false;  -- non-cacheable load -> ReadNoSnp
+
+---------------------------------------------------------------------------
 -- Types
 ---------------------------------------------------------------------------
 
@@ -58,7 +73,19 @@ Type
     L1_I,    -- Invalid
     L1_SC,   -- Shared Clean
     L1_UC,   -- Unique Clean
-    L1_SD,   -- Shared Dirty   (this RN-F is the dirty-owner among sharers)
+    -- L1_SD is UNREACHABLE on this RN-F and is kept only for the full
+    -- CHI-E encoding; no rule assigns it, so every rule guarded on
+    -- L1_SD (Issue_NC_Store_from_SD, Env_Snp_*_RTS_from_SD,
+    -- Snp_*_from_SD, the SD arm of IsDirty/IsShared users) is dead and
+    -- no vector starts in SD.  The legal ways in are (a) completing a
+    -- ReadShared / ReadPreferUnique / MakeReadUnique(Excl) with SD
+    -- (Table 4-5) -- the L1.5 issues none of them, and ReadClean /
+    -- ReadUnique must not be answered CompData_SD_PD -- and (b) keeping
+    -- a snooped UD line as SD with SnpRespData_SD (Table 4-42), which
+    -- the RTL never does (Snp_SnpShared_from_dirty / Snp_SnpClean_from_UD
+    -- end SC).  The L1.5 is MESI with no SD encoding.  The coverage model
+    -- reports SD as ignored (rnf_coverage.sv cp_l1_at_issue).
+    L1_SD,   -- Shared Dirty   (unreachable here, see above)
     L1_UD    -- Unique Dirty
   };
 
@@ -67,6 +94,10 @@ Type
     tx_None,
     tx_ReadClean,     tx_ReadUnique,
     tx_MakeUnique,
+    -- Dataless upgrade of a Shared line: txreq_encoder.v emits it for
+    -- L15_NOC1_REQTYPE_ST_UPGRADE_REQUEST (store to SC) and, with
+    -- Excl=1, for L15_NOC1_REQTYPE_SC_UPGRADE_REQUEST (SC to SC).
+    tx_CleanUnique,
     tx_CleanInvalid,
     tx_CleanShared,
     tx_WriteBackFull,
@@ -81,8 +112,10 @@ Type
   -- TX lifecycle.  Each outstanding REQ walks one of these paths:
   --   Read clean : TX_IDLE -> TX_AWAIT_RSP --(CompData)--> TX_AWAIT_COMPACK_CLEAN -> TX_IDLE
   --   Read dirty : TX_IDLE -> TX_AWAIT_RSP --(CompData_PD)--> TX_AWAIT_COMPACK_DIRTY -> TX_IDLE
-  --   Write/Atom : TX_IDLE -> TX_AWAIT_RSP --(DBIDResp)--> TX_AWAIT_DATA_SEND
-  --                                          --(Comp)--> TX_AWAIT_COMP -> TX_IDLE
+  --   Atomic     : TX_IDLE -> TX_AWAIT_RSP --(DBIDResp)--> TX_AWAIT_DATA_SEND
+  --                                          --(data)--> TX_AWAIT_COMP --(CompData/Comp)--> TX_IDLE
+  --   CopyBack   : TX_IDLE -> TX_AWAIT_RSP --(CompDBIDResp)--> TX_AWAIT_DATA_SEND
+  --                                          --(CopyBackWrData)--> TX_IDLE
   --   Dataless   : TX_IDLE -> TX_AWAIT_RSP --(Comp)--> TX_AWAIT_COMPACK_CLEAN -> TX_IDLE
   --                            (CleanUnique, MakeUnique, etc.)
   --   Evict      : TX_IDLE -> TX_AWAIT_RSP --(Comp)--> TX_IDLE  (no CompAck)
@@ -151,6 +184,14 @@ Var
   tx_op          : TxOp;
   tx_phase       : TxPhase;
   tx_expcompack  : Boolean;
+  -- Excl bit of the outstanding REQ: the LR miss (exclusive ReadClean)
+  -- and the SC upgrade (exclusive CleanUnique).  Same flits as the
+  -- plain load / store requests, so without it those states merge.
+  tx_excl        : Boolean;
+  -- A ReadClean answered CompData_UC (Env_CompData_UC_for_ReadClean):
+  -- the line fills UC instead of SC at the CompAck.  Set only in
+  -- TX_AWAIT_COMPACK_CLEAN of a ReadClean.
+  tx_uc          : Boolean;
 
   rx_snp         : RxSnp;
   rx_resp_owed   : Boolean;
@@ -196,6 +237,8 @@ Begin
   tx_op         := tx_None;
   tx_phase      := TX_IDLE;
   tx_expcompack := false;
+  tx_excl       := false;
+  tx_uc         := false;
   rx_snp        := rx_None;
   rx_resp_owed  := false;
   rx_rettosrc   := false;
@@ -256,7 +299,7 @@ Begin
     -- Re-admitted: the only stimulus source for AtomicLoad/AtomicSwap
     -- (0x30-0x38), ReadNoSnp (0x04) and WriteNoSnpPtl (0x1c).
     Case sw_AtomicLoad:   Return true;
-    Case sw_NC_Load:      Return true;
+    Case sw_NC_Load:      Return RTL_READNOSNP;
     Case sw_NC_Store:     Return true;
     Case sw_LR:           Return true;
     Case sw_SC:           Return true;
@@ -271,14 +314,32 @@ Begin
   EndSwitch;
 End;
 
--- RetToSrc injection switch.  Guards the 20 Env_Snp_*_RTS_from_*
+-- RetToSrc injection switch.  Guards the 15 Env_Snp_*_RTS_from_*
 -- rules (the only ones whose guard names an L1 state).  With this
 -- false the snoop alphabet keeps its five opcodes but always carries
 -- RetToSrc=0, so the SR_*_D clean-data-return responses drop out of
--- the reachable set.  Flip to true to restore them.
+-- the reachable set.  Enabled: the SR_*_D clean-data-return responses
+-- are part of the target set.
 Function RtsEnabled() : Boolean;
 Begin
-  Return false;
+  Return true;
+End;
+
+-- Snoop / completion ordering at Home (CHI-E.b 4.11.2).  Home must not
+-- send a snoop to the line between sending a completion and receiving
+-- the CompAck (reads, dataless) or the WriteData (CopyBack): in this
+-- model the TX_AWAIT_COMPACK_* phases and a WriteBackFull's
+-- TX_AWAIT_DATA_SEND (entered on CompDBIDResp).  A snoop may still
+-- cross the RN-F's request -- arrive while it is pending, before any
+-- completion (5.6.1) -- which is TX_AWAIT_RSP, and for atomics and
+-- NC writes the DBIDResp / write-data phases (their completion comes
+-- last).  The dual rule -- no completion while a snoop is pending --
+-- is the `rx_snp = rx_None` guard on every completion rule below.
+Function SnpInjectLegal() : Boolean;
+Begin
+  Return !(tx_phase = TX_AWAIT_COMPACK_CLEAN |
+           tx_phase = TX_AWAIT_COMPACK_DIRTY |
+           (tx_op = tx_WriteBackFull & tx_phase = TX_AWAIT_DATA_SEND));
 End;
 
 Ruleset op : SwSlot Do
@@ -329,11 +390,14 @@ Begin
   sw_queue := sw_None;
 End;
 
+-- From SC the store is an upgrade: CleanUnique, as for sw_ReadUnique
+-- (ReadUnique without RTL_CLEANUNIQUE).
 Rule "Issue_CBO_Zero_from_SC"
   sw_queue = sw_CBO_Zero & l1 = L1_SC & tx_phase = TX_IDLE & rx_snp = rx_None
 ==>
 Begin
-  tx_op := tx_ReadUnique; tx_phase := TX_AWAIT_RSP;
+  If RTL_CLEANUNIQUE Then tx_op := tx_CleanUnique; Else tx_op := tx_ReadUnique; Endif;
+  tx_phase := TX_AWAIT_RSP;
   tx_expcompack := true;
   sw_queue := sw_None;
 End;
@@ -342,16 +406,27 @@ Rule "Issue_ReadUnique_from_I"
   sw_queue = sw_ReadUnique & l1 = L1_I & tx_phase = TX_IDLE & rx_snp = rx_None
 ==>
 Begin
-  tx_op := tx_ReadUnique; tx_phase := TX_AWAIT_RSP;
+  tx_op := tx_ReadUnique;
+  tx_phase := TX_AWAIT_RSP;
   tx_expcompack := true;
   sw_queue := sw_None;
 End;
 
-Rule "Issue_ReadUnique_from_SC"
+-- Store to a Shared line.  This was a ReadUnique; the RTL now upgrades
+-- with a dataless CleanUnique (txreq_encoder.v, ST_UPGRADE_REQUEST ->
+-- CHIE_CLEANUNIQUE, ExpCompAck=1).  A store MISS (l1 = I) is still a
+-- ReadUnique (ST_FILL_REQUEST), see Issue_ReadUnique_from_I.
+-- CHI-E.b Table 4-38: CleanUnique from SC completes with Comp_UC and
+-- ends UC; Send_CompAck_after_clean applies the end state, including
+-- the case where a snoop took the line while the request was pending.
+-- Without RTL_CLEANUNIQUE (master) the upgrade is a ReadUnique
+-- (txreq_encoder.v sends ReadUnique for ST_UPGRADE_REQUEST too).
+Rule "Issue_CleanUnique_from_SC"
   sw_queue = sw_ReadUnique & l1 = L1_SC & tx_phase = TX_IDLE & rx_snp = rx_None
 ==>
 Begin
-  tx_op := tx_ReadUnique; tx_phase := TX_AWAIT_RSP;
+  If RTL_CLEANUNIQUE Then tx_op := tx_CleanUnique; Else tx_op := tx_ReadUnique; Endif;
+  tx_phase := TX_AWAIT_RSP;
   tx_expcompack := true;
   sw_queue := sw_None;
 End;
@@ -379,11 +454,11 @@ Rule "Issue_MakeUnique_from_SC"
   sw_queue = sw_MakeUnique & l1 = L1_SC & tx_phase = TX_IDLE & rx_snp = rx_None
 ==>
 Begin
-  -- CHIE_MAKEUNIQUE is assigned nowhere in the RTL (no msg_type_chi /
-  -- msg_txreq_opcode site in any of the 32 L1.5 files); the upgrade is
-  -- served by re-issuing ReadUnique, observed as TXREQ 0x07 on a store
-  -- to a non-unique line.  tx_MakeUnique was fiction.
-  tx_op := tx_ReadUnique; tx_phase := TX_AWAIT_RSP;
+  -- CHIE_MAKEUNIQUE is assigned nowhere in the RTL.  The TB dispatches
+  -- sw_MakeUnique as a store, which on a Shared line is a CleanUnique
+  -- upgrade (see Issue_CleanUnique_from_SC).
+  If RTL_CLEANUNIQUE Then tx_op := tx_CleanUnique; Else tx_op := tx_ReadUnique; Endif;
+  tx_phase := TX_AWAIT_RSP;
   tx_expcompack := true;
   sw_queue := sw_None;
 End;
@@ -544,15 +619,21 @@ End;
 -- LR miss: emits Read-shape CHI REQ AND sets the reservation flag
 -- when the fill completes.  For simplicity the reservation is set at
 -- issue-time; snoop rules later invalidate it before SC can commit.
--- NOTE: the L1.5 RTL emits CHI ReadUnique (not ReadClean) for
--- L15_NOC1_REQTYPE_LR_REQUEST (see txreq_encoder.v:619 and the
--- L15_AMO_OP_LR predecoder path).  LR fetches the line in unique
--- state so the subsequent SC can commit without another upgrade.
+-- The L1.5 RTL emits an exclusive CHI ReadClean (Excl=1) for
+-- L15_NOC1_REQTYPE_LR_REQUEST (txreq_encoder.v, LR_REQUEST case).
+-- This used to be ReadUnique; the line now fills Shared, so the SC
+-- that follows needs an exclusive CleanUnique (Issue_SC_upgrade).
+-- The flit shape (ReadClean -> CompData -> CompAck) is that of a plain
+-- load miss; tx_excl records the Excl bit.
+-- Without RTL_EXCLUSIVE (master) the LR is a plain ReadUnique
+-- (txreq_encoder.v, LR_REQUEST), so the line fills Unique.
 Rule "Issue_LR_miss"
   sw_queue = sw_LR & l1 = L1_I & tx_phase = TX_IDLE & rx_snp = rx_None
 ==>
 Begin
-  tx_op := tx_ReadUnique; tx_phase := TX_AWAIT_RSP;
+  If RTL_EXCLUSIVE Then tx_op := tx_ReadClean; Else tx_op := tx_ReadUnique; Endif;
+  tx_phase := TX_AWAIT_RSP;
+  tx_excl := RTL_EXCLUSIVE;
   tx_expcompack := true;
   lr_valid := true;
   sw_queue := sw_None;
@@ -581,16 +662,23 @@ Begin
 End;
 
 -- SC upgrade: cached shared, reservation valid.  Needs upgrade to
--- unique via CHI ReadUnique before the store commits.  Reservation
--- is cleared unconditionally at issue since the intervening tx
--- window is where races kill it in real HW.
+-- unique before the store commits: an exclusive CleanUnique
+-- (txreq_encoder.v, SC_UPGRADE_REQUEST, Excl=1).  Reservation is
+-- cleared unconditionally at issue since the intervening tx window is
+-- where races kill it in real HW.  From SD, Table 4-38 ends in UD.
+-- tx_excl marks it apart from a plain store's (non-exclusive)
+-- CleanUnique, which otherwise has the same state.
+-- Without RTL_EXCLUSIVE / RTL_CLEANUNIQUE (master) it is a plain
+-- ReadUnique.
 Rule "Issue_SC_upgrade"
   sw_queue = sw_SC & lr_valid & IsShared(l1) &
   tx_phase = TX_IDLE & rx_snp = rx_None
 ==>
 Begin
-  tx_op := tx_ReadUnique; tx_phase := TX_AWAIT_RSP;
+  If RTL_EXCLUSIVE | RTL_CLEANUNIQUE Then tx_op := tx_CleanUnique; Else tx_op := tx_ReadUnique; Endif;
+  tx_phase := TX_AWAIT_RSP;
   tx_expcompack := true;
+  tx_excl := RTL_EXCLUSIVE;
   lr_valid := false;
   sw_queue := sw_None;
 End;
@@ -646,11 +734,12 @@ End;
 -- Models N loads to distinct lines mapping to the target's cache set.
 -- Result depends on the target line's current state.
 
--- UD target: displaced by LRU → dirty writeback via CHI WriteBackFull.
--- Reuses the existing WB TX lifecycle (Env_Comp_for_WriteBack drops
--- the line to I once Comp is received).
+-- Dirty (UD / SD) target: displaced by LRU → dirty writeback via CHI
+-- WriteBackFull, which CHI-E.b Table 4-16 permits from UD and SD.
+-- Reuses the WB TX lifecycle: CompDBIDResp, then Send_WriteData drops
+-- the line to I.
 Rule "Issue_SetConflict_dirty"
-  sw_queue = sw_SetConflict & l1 = L1_UD &
+  sw_queue = sw_SetConflict & IsDirty(l1) &
   tx_phase = TX_IDLE & rx_snp = rx_None
 ==>
 Begin
@@ -661,13 +750,12 @@ Begin
   lr_valid := false;
 End;
 
--- Clean or SD target: silent eviction, no CHI traffic, line → I.
--- Groups UC / SC / SD because none of them can legally emit
--- WriteBackFull from this position (SD's dirty data would leak, but
--- the L1.5 RTL takes the same silent-drop path).
-Rule "SW_drain_SetConflict_clean_or_SD"
+-- Clean target: silent eviction, no CHI traffic, line → I.  Only UC
+-- and SC may be dropped silently (CHI-E.b Table 4-32); a silent SD
+-- drop would lose dirty data, so SD takes Issue_SetConflict_dirty.
+Rule "SW_drain_SetConflict_clean"
   sw_queue = sw_SetConflict &
-  (l1 = L1_UC | l1 = L1_SC | l1 = L1_SD) &
+  (l1 = L1_UC | l1 = L1_SC) &
   tx_phase = TX_IDLE & rx_snp = rx_None
 ==>
 Begin
@@ -701,31 +789,70 @@ End;
 -- ── Read-shape: CompData with clean ────────────────────────────────
 Rule "Env_CompData_clean"
   tx_phase = TX_AWAIT_RSP &
-  (tx_op = tx_ReadClean | tx_op = tx_ReadUnique)
+  (tx_op = tx_ReadClean | tx_op = tx_ReadUnique) &
+  rx_snp = rx_None
 ==>
 Begin
   tx_phase := TX_AWAIT_COMPACK_CLEAN;
 End;
 
+-- ── Read-shape: CompData_UC for a ReadClean ────────────────────────
+-- CHI-E.b Table 4-5: a ReadClean may end UC or SC.  Env_CompData_clean
+-- answers it SC (the TB sends CompData_SC); this is the UC answer, the
+-- only way a load (rather than a store's ReadUnique) fills a line UC.
+-- Without it every UC line in the model came from a ReadUnique, which
+-- master's L1.5 installs as M (rx_control.sv, CHIE_COMP_RESP_UC), so
+-- no master vector reached a real UC line.
+Rule "Env_CompData_UC_for_ReadClean"
+  tx_phase = TX_AWAIT_RSP &
+  tx_op = tx_ReadClean &
+  rx_snp = rx_None
+==>
+Begin
+  tx_phase := TX_AWAIT_COMPACK_CLEAN;
+  tx_uc := true;
+End;
+
 -- ── Read-shape: CompData with dirty (PD attribute on the wire) ────
+-- ReadUnique only: CHI-E.b Table 4-5 permits only UC / SC at the end
+-- of a ReadClean, so Home cannot pass it dirty data (CompData_SD_PD).
 Rule "Env_CompData_dirty"
   tx_phase = TX_AWAIT_RSP &
-  (tx_op = tx_ReadClean | tx_op = tx_ReadUnique)
+  tx_op = tx_ReadUnique &
+  rx_snp = rx_None
 ==>
 Begin
   tx_phase := TX_AWAIT_COMPACK_DIRTY;
 End;
 
 -- (Env_Comp_dataless removed: its only producer was tx_MakeUnique,
---  which the RTL cannot emit.  Every REQ this DUT issues is either a
---  read completed by CompData or a write completed by DBIDResp/Comp.)
+--  which the RTL cannot emit.)
 
--- ── Write-shape (WriteBack/Clean): CompDBIDResp combo or split ─────
--- Modelled as separate DBIDResp then Comp.
+-- ── Dataless: Comp_UC completes a CleanUnique ───────────────────────
+-- CHI-E.b Table 4-38: CleanUnique always completes with Comp_UC and
+-- ExpCompAck=1, so it enters the same CompAck phase as a clean read
+-- (no data, never the DIRTY phase).  A snoop may have crossed the
+-- request in TX_AWAIT_RSP and changed l1 before this fires; the end
+-- state is chosen at CompAck from whatever l1 is by then.
+-- The TB answers TXREQ 0x0b with Comp_UC (rnf_ip_tb.sv opcode dispatch).
+Rule "Env_Comp_UC_for_CleanUnique"
+  tx_phase = TX_AWAIT_RSP & tx_op = tx_CleanUnique &
+  rx_snp = rx_None
+==>
+Begin
+  tx_phase := TX_AWAIT_COMPACK_CLEAN;
+End;
+
+
+-- ── DBIDResp (atomics): operand data next, completion after it ─────
+-- Not a completion, so it may be sent while a snoop is pending.
+-- A CopyBack (WriteBackFull) is NOT completed this way: the split
+-- DBIDResp + Comp shape is legal only for WriteUnique / WriteNoSnp /
+-- atomics, so WriteBackFull takes CompDBIDResp below (the TB forces
+-- CompDBIDResp for CopyBack anyway).
 Rule "Env_DBIDResp_for_Write"
   tx_phase = TX_AWAIT_RSP &
-  (tx_op = tx_WriteBackFull |
-   tx_op = tx_AtomicLoad   | tx_op = tx_AtomicStore)
+  (tx_op = tx_AtomicLoad | tx_op = tx_AtomicStore)
 ==>
 Begin
   tx_phase := TX_AWAIT_DATA_SEND;
@@ -734,18 +861,20 @@ End;
 -- ── CompDBIDResp (combined) for write paths ─────────────────────────
 Rule "Env_CompDBIDResp_for_Write"
   tx_phase = TX_AWAIT_RSP &
-  tx_op = tx_WriteBackFull
+  tx_op = tx_WriteBackFull &
+  rx_snp = rx_None
 ==>
 Begin
-  -- Combined DBID+Comp: skip TX_AWAIT_DATA_SEND, go straight to "send data"
-  -- then retire on data-send.  Model as: TX_AWAIT_DATA_SEND but mark
-  -- the Comp side already done by jumping past TX_AWAIT_COMP.
+  -- CompDBIDResp is the completion: the CopyBackWrData that follows
+  -- (Send_WriteData) retires the transaction, with no trailing Comp.
+  -- Until it is sent Home may not snoop the line (SnpInjectLegal).
   tx_phase := TX_AWAIT_DATA_SEND;
 End;
 
 -- ── Atomic: CompData (returns old value for AtomicLoad/Swap) ────────
 Rule "Env_CompData_for_AtomicLoad"
-  tx_phase = TX_AWAIT_COMP & tx_op = tx_AtomicLoad
+  tx_phase = TX_AWAIT_COMP & tx_op = tx_AtomicLoad &
+  rx_snp = rx_None
 ==>
 Begin
   -- AtomicLoad terminates with CompData (no CompAck).
@@ -755,30 +884,23 @@ End;
 
 -- ── Atomic: Comp (AtomicStore) ─────────────────────────────────────
 Rule "Env_Comp_for_AtomicStore"
-  tx_phase = TX_AWAIT_COMP & tx_op = tx_AtomicStore
+  tx_phase = TX_AWAIT_COMP & tx_op = tx_AtomicStore &
+  rx_snp = rx_None
 ==>
 Begin
   tx_op := tx_None; tx_phase := TX_IDLE;
   tx_expcompack := false;
 End;
 
--- ── Comp for WriteBack/Clean after data sent ───────────────────────
-Rule "Env_Comp_for_WriteBack"
-  tx_phase = TX_AWAIT_COMP &
-  tx_op = tx_WriteBackFull
-==>
-Begin
-  -- WriteBackFull drops the line to I.  (WriteCleanFull removed: its
-  -- RTL path is gated by wrcl_valid_r, which rx_control.sv assigns
-  -- 1'b0 and never sets, so the transaction cannot occur.)
-  l1 := L1_I;
-  tx_op := tx_None; tx_phase := TX_IDLE;
-  tx_expcompack := false;
-End;
+-- (Env_Comp_for_WriteBack removed: a CopyBack is completed by the
+--  CompDBIDResp alone, and Send_WriteData retires it.  WriteCleanFull
+--  is not modelled: its RTL path is gated by wrcl_valid_r, which
+--  rx_control.sv assigns 1'b0 and never sets.)
 
 -- ── NC-Load: single CompData response, no CompAck, no cache install ─
 Rule "Env_CompData_for_NC_Load"
-  tx_phase = TX_AWAIT_RSP & tx_op = tx_ReadNoSnp
+  tx_phase = TX_AWAIT_RSP & tx_op = tx_ReadNoSnp &
+  rx_snp = rx_None
 ==>
 Begin
   -- ReadNoSnp returns CompData directly and retires.  No CompAck,
@@ -796,7 +918,8 @@ Begin
 End;
 
 Rule "Env_Comp_for_NC_Store"
-  tx_phase = TX_AWAIT_COMP & tx_op = tx_WriteNoSnpPtl
+  tx_phase = TX_AWAIT_COMP & tx_op = tx_WriteNoSnpPtl &
+  rx_snp = rx_None
 ==>
 Begin
   -- Non-cacheable, no L1 change.
@@ -812,7 +935,16 @@ Rule "Send_WriteData"
   tx_phase = TX_AWAIT_DATA_SEND
 ==>
 Begin
-  tx_phase := TX_AWAIT_COMP;
+  If tx_op = tx_WriteBackFull Then
+    -- CopyBackWrData after CompDBIDResp ends the WriteBackFull; the line
+    -- is gone (I).  A snoop that crossed the request earlier already
+    -- set the state the WriteData reports (4.11.1).
+    l1 := L1_I;
+    tx_op := tx_None; tx_phase := TX_IDLE;
+    tx_expcompack := false;
+  Else
+    tx_phase := TX_AWAIT_COMP;
+  End;
 End;
 
 ---------------------------------------------------------------------------
@@ -829,25 +961,36 @@ Rule "Send_CompAck_after_clean"
 ==>
 Begin
   Switch tx_op
-    Case tx_ReadClean :    l1 := L1_SC;
+    Case tx_ReadClean :
+      If tx_uc Then l1 := L1_UC; Else l1 := L1_SC; Endif;
     Case tx_ReadUnique :   l1 := L1_UC;
+    -- CHI-E.b Table 4-38, by the state the line is in at completion:
+    --   SC -> UC, SD -> UD (permission upgrade, data already held)
+    --   I  -> UCE: a snoop invalidated the line while the CleanUnique
+    --         was pending, so the requester gets Unique permission but
+    --         no data.  This model (and the MESI L1.5) has no UCE; a
+    --         UCE line may be dropped silently, so the line stays I.
+    --         The RTL's handling of this race is the point of targeting
+    --         it: it must not install the stale line as M.
+    Case tx_CleanUnique :
+      If l1 = L1_SC Then
+        l1 := L1_UC;
+      Elsif l1 = L1_SD Then
+        l1 := L1_UD;
+      End;
   EndSwitch;
   tx_op := tx_None; tx_phase := TX_IDLE;
-  tx_expcompack := false;
+  tx_expcompack := false; tx_excl := false; tx_uc := false;
 End;
 
 Rule "Send_CompAck_after_dirty"
   tx_phase = TX_AWAIT_COMPACK_DIRTY & tx_expcompack
 ==>
 Begin
-  -- DIRTY phase is only reachable for read-shape ops; the env-side
-  -- response rules enforce this.
-  Switch tx_op
-    Case tx_ReadClean :  l1 := L1_SD;
-    Case tx_ReadUnique : l1 := L1_UD;
-  EndSwitch;
+  -- DIRTY phase is only reachable for ReadUnique (Env_CompData_dirty).
+  l1 := L1_UD;
   tx_op := tx_None; tx_phase := TX_IDLE;
-  tx_expcompack := false;
+  tx_expcompack := false; tx_excl := false;
 End;
 
 ---------------------------------------------------------------------------
@@ -865,7 +1008,7 @@ End;
 -- is dropped; Snp_any_from_I below already supplies the response, so
 -- no new rules are needed.
 Rule "Env_Snp_SnpClean"
-  rx_snp = rx_None
+  rx_snp = rx_None & SnpInjectLegal()
 ==>
 Begin
   rx_snp := rx_SnpClean; rx_resp_owed := true; rx_rettosrc := false;
@@ -879,168 +1022,136 @@ End;
 -- per state makes each (op, L1 state) pair its own edge, so the
 -- 2-switch target enumeration is obliged to emit a vector for each.
 Rule "Env_Snp_SnpClean_RTS_from_I"
-  rx_snp = rx_None & l1 = L1_I & RtsEnabled()
+  rx_snp = rx_None & SnpInjectLegal() & l1 = L1_I & RtsEnabled()
 ==>
 Begin
   rx_snp := rx_SnpClean; rx_resp_owed := true; rx_rettosrc := true;
 End;
 
 Rule "Env_Snp_SnpClean_RTS_from_SC"
-  rx_snp = rx_None & l1 = L1_SC & RtsEnabled()
+  rx_snp = rx_None & SnpInjectLegal() & l1 = L1_SC & RtsEnabled()
 ==>
 Begin
   rx_snp := rx_SnpClean; rx_resp_owed := true; rx_rettosrc := true;
 End;
 
 Rule "Env_Snp_SnpClean_RTS_from_UC"
-  rx_snp = rx_None & l1 = L1_UC & RtsEnabled()
+  rx_snp = rx_None & SnpInjectLegal() & l1 = L1_UC & RtsEnabled()
 ==>
 Begin
   rx_snp := rx_SnpClean; rx_resp_owed := true; rx_rettosrc := true;
 End;
 
 Rule "Env_Snp_SnpClean_RTS_from_SD"
-  rx_snp = rx_None & l1 = L1_SD & RtsEnabled()
+  rx_snp = rx_None & SnpInjectLegal() & l1 = L1_SD & RtsEnabled()
 ==>
 Begin
   rx_snp := rx_SnpClean; rx_resp_owed := true; rx_rettosrc := true;
 End;
 
 Rule "Env_Snp_SnpClean_RTS_from_UD"
-  rx_snp = rx_None & l1 = L1_UD & RtsEnabled()
+  rx_snp = rx_None & SnpInjectLegal() & l1 = L1_UD & RtsEnabled()
 ==>
 Begin
   rx_snp := rx_SnpClean; rx_resp_owed := true; rx_rettosrc := true;
 End;
 
 Rule "Env_Snp_SnpUnique"
-  rx_snp = rx_None
+  rx_snp = rx_None & SnpInjectLegal()
 ==>
 Begin
   rx_snp := rx_SnpUnique; rx_resp_owed := true; rx_rettosrc := false;
 End;
 
 Rule "Env_Snp_SnpUnique_RTS_from_I"
-  rx_snp = rx_None & l1 = L1_I & RtsEnabled()
+  rx_snp = rx_None & SnpInjectLegal() & l1 = L1_I & RtsEnabled()
 ==>
 Begin
   rx_snp := rx_SnpUnique; rx_resp_owed := true; rx_rettosrc := true;
 End;
 
 Rule "Env_Snp_SnpUnique_RTS_from_SC"
-  rx_snp = rx_None & l1 = L1_SC & RtsEnabled()
+  rx_snp = rx_None & SnpInjectLegal() & l1 = L1_SC & RtsEnabled()
 ==>
 Begin
   rx_snp := rx_SnpUnique; rx_resp_owed := true; rx_rettosrc := true;
 End;
 
 Rule "Env_Snp_SnpUnique_RTS_from_UC"
-  rx_snp = rx_None & l1 = L1_UC & RtsEnabled()
+  rx_snp = rx_None & SnpInjectLegal() & l1 = L1_UC & RtsEnabled()
 ==>
 Begin
   rx_snp := rx_SnpUnique; rx_resp_owed := true; rx_rettosrc := true;
 End;
 
 Rule "Env_Snp_SnpUnique_RTS_from_SD"
-  rx_snp = rx_None & l1 = L1_SD & RtsEnabled()
+  rx_snp = rx_None & SnpInjectLegal() & l1 = L1_SD & RtsEnabled()
 ==>
 Begin
   rx_snp := rx_SnpUnique; rx_resp_owed := true; rx_rettosrc := true;
 End;
 
 Rule "Env_Snp_SnpUnique_RTS_from_UD"
-  rx_snp = rx_None & l1 = L1_UD & RtsEnabled()
+  rx_snp = rx_None & SnpInjectLegal() & l1 = L1_UD & RtsEnabled()
 ==>
 Begin
   rx_snp := rx_SnpUnique; rx_resp_owed := true; rx_rettosrc := true;
 End;
 
 Rule "Env_Snp_SnpMakeInvalid"
-  rx_snp = rx_None
+  rx_snp = rx_None & SnpInjectLegal()
 ==>
 Begin
   rx_snp := rx_SnpMakeInvalid; rx_resp_owed := true; rx_rettosrc := false;
 End;
 
 Rule "Env_Snp_SnpCleanInvalid"
-  rx_snp = rx_None
+  rx_snp = rx_None & SnpInjectLegal()
 ==>
 Begin
   rx_snp := rx_SnpCleanInvalid; rx_resp_owed := true; rx_rettosrc := false;
 End;
 
-Rule "Env_Snp_SnpCleanInvalid_RTS_from_I"
-  rx_snp = rx_None & l1 = L1_I & RtsEnabled()
-==>
-Begin
-  rx_snp := rx_SnpCleanInvalid; rx_resp_owed := true; rx_rettosrc := true;
-End;
-
-Rule "Env_Snp_SnpCleanInvalid_RTS_from_SC"
-  rx_snp = rx_None & l1 = L1_SC & RtsEnabled()
-==>
-Begin
-  rx_snp := rx_SnpCleanInvalid; rx_resp_owed := true; rx_rettosrc := true;
-End;
-
-Rule "Env_Snp_SnpCleanInvalid_RTS_from_UC"
-  rx_snp = rx_None & l1 = L1_UC & RtsEnabled()
-==>
-Begin
-  rx_snp := rx_SnpCleanInvalid; rx_resp_owed := true; rx_rettosrc := true;
-End;
-
-Rule "Env_Snp_SnpCleanInvalid_RTS_from_SD"
-  rx_snp = rx_None & l1 = L1_SD & RtsEnabled()
-==>
-Begin
-  rx_snp := rx_SnpCleanInvalid; rx_resp_owed := true; rx_rettosrc := true;
-End;
-
-Rule "Env_Snp_SnpCleanInvalid_RTS_from_UD"
-  rx_snp = rx_None & l1 = L1_UD & RtsEnabled()
-==>
-Begin
-  rx_snp := rx_SnpCleanInvalid; rx_resp_owed := true; rx_rettosrc := true;
-End;
+-- No RetToSrc=1 variant of SnpCleanInvalid: CHI-E.b Table 4-44 requires
+-- RetToSrc = 0 for SnpCleanShared / SnpCleanInvalid / SnpMakeInvalid.
 
 Rule "Env_Snp_SnpShared"
-  rx_snp = rx_None
+  rx_snp = rx_None & SnpInjectLegal()
 ==>
 Begin
   rx_snp := rx_SnpShared; rx_resp_owed := true; rx_rettosrc := false;
 End;
 
 Rule "Env_Snp_SnpShared_RTS_from_I"
-  rx_snp = rx_None & l1 = L1_I & RtsEnabled()
+  rx_snp = rx_None & SnpInjectLegal() & l1 = L1_I & RtsEnabled()
 ==>
 Begin
   rx_snp := rx_SnpShared; rx_resp_owed := true; rx_rettosrc := true;
 End;
 
 Rule "Env_Snp_SnpShared_RTS_from_SC"
-  rx_snp = rx_None & l1 = L1_SC & RtsEnabled()
+  rx_snp = rx_None & SnpInjectLegal() & l1 = L1_SC & RtsEnabled()
 ==>
 Begin
   rx_snp := rx_SnpShared; rx_resp_owed := true; rx_rettosrc := true;
 End;
 
 Rule "Env_Snp_SnpShared_RTS_from_UC"
-  rx_snp = rx_None & l1 = L1_UC & RtsEnabled()
+  rx_snp = rx_None & SnpInjectLegal() & l1 = L1_UC & RtsEnabled()
 ==>
 Begin
   rx_snp := rx_SnpShared; rx_resp_owed := true; rx_rettosrc := true;
 End;
 
 Rule "Env_Snp_SnpShared_RTS_from_SD"
-  rx_snp = rx_None & l1 = L1_SD & RtsEnabled()
+  rx_snp = rx_None & SnpInjectLegal() & l1 = L1_SD & RtsEnabled()
 ==>
 Begin
   rx_snp := rx_SnpShared; rx_resp_owed := true; rx_rettosrc := true;
 End;
 
 Rule "Env_Snp_SnpShared_RTS_from_UD"
-  rx_snp = rx_None & l1 = L1_UD & RtsEnabled()
+  rx_snp = rx_None & SnpInjectLegal() & l1 = L1_UD & RtsEnabled()
 ==>
 Begin
   rx_snp := rx_SnpShared; rx_resp_owed := true; rx_rettosrc := true;
@@ -1145,11 +1256,15 @@ Begin
 End;
 
 -- ── SnpShared (hint: peer flushes dirty, keeps shared copy) ─────────
+-- A dirty line passes the dirty data to Home (SnpRespData_SC_PD) and
+-- stays Shared.  CHI-E.b allows only SC / SD / I after SnpShared, so
+-- UD -> UC (as previously modelled) is illegal; the snpshared unit
+-- test confirms the RTL ends in SC.
 Rule "Snp_SnpShared_from_dirty"
   rx_snp = rx_SnpShared & rx_resp_owed & IsDirty(l1)
 ==>
 Begin
-  If l1 = L1_UD Then l1 := L1_UC; Else l1 := L1_SC; End;
+  l1 := L1_SC;
   rx_snp := rx_None; rx_resp_owed := false; rx_rettosrc := false; lr_valid := false;
 End;
 
@@ -1191,6 +1306,10 @@ Invariant "TxIdleMeansNoOp"
 Invariant "TxBusyMeansHasOp"
   (tx_phase != TX_IDLE) -> (tx_op != tx_None);
 
+-- The CompData_UC marker lives only until the ReadClean's CompAck.
+Invariant "RespUCOnlyAwaitingReadCleanAck"
+  tx_uc -> (tx_phase = TX_AWAIT_COMPACK_CLEAN & tx_op = tx_ReadClean);
+
 -- ExpCompAck only set during an outstanding TX with an ack-bearing op.
 Invariant "ExpCompAckOnlyDuringTx"
   tx_expcompack -> (tx_phase != TX_IDLE);
@@ -1199,13 +1318,31 @@ Invariant "ExpCompAckOnlyDuringTx"
 Invariant "CompAckOnlyForAckBearing"
   ((tx_phase = TX_AWAIT_COMPACK_CLEAN | tx_phase = TX_AWAIT_COMPACK_DIRTY) &
    tx_expcompack) ->
-    (tx_op = tx_ReadClean | tx_op = tx_ReadUnique);
+    (tx_op = tx_ReadClean | tx_op = tx_ReadUnique | tx_op = tx_CleanUnique);
 
--- DIRTY-phase reachable only via CompData (reads), not dataless ops.
+-- A CleanUnique is issued only from a Shared line, and while it is
+-- pending a snoop can only keep that line or invalidate it (no snoop
+-- promotes a line), so it is never seen with a Unique line.
+Invariant "CleanUniqueOnlyFromSharedOrLost"
+  (tx_op = tx_CleanUnique) -> (IsShared(l1) | l1 = L1_I);
+
+-- Only the LR miss (ReadClean) and the SC upgrade (CleanUnique) are
+-- exclusive, and the bit does not outlive the request.
+Invariant "ExclOnlyOnLrScRequests"
+  tx_excl -> (tx_op = tx_ReadClean | tx_op = tx_CleanUnique);
+
+-- DIRTY-phase reachable only via CompData_UD_PD to a ReadUnique
+-- (ReadClean may only end UC / SC, CHI-E.b Table 4-5).
 Invariant "DirtyPhaseOnlyForReads"
-  (tx_phase = TX_AWAIT_COMPACK_DIRTY) ->
-    (tx_op = tx_ReadClean | tx_op = tx_ReadUnique);
+  (tx_phase = TX_AWAIT_COMPACK_DIRTY) -> (tx_op = tx_ReadUnique);
 
 -- rx_resp_owed iff there's a pending snoop.
 Invariant "SnoopOwnedIffPending"
   rx_resp_owed = (rx_snp != rx_None);
+
+-- CHI-E.b 4.11.2: no snoop is pending between a completion and its
+-- CompAck / CopyBack WriteData.  Holds because snoops are injected only
+-- where SnpInjectLegal() and completions wait for a pending snoop.
+
+Invariant "NoSnoopAfterCompletion"
+  (rx_snp != rx_None) -> SnpInjectLegal();

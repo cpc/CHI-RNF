@@ -25,7 +25,15 @@
  * the abstract responder (chi_hnf_responder).
  */
 
-bind rnf_ip_tb rnf_coverage u_rnf_cov (
+// The CHI widths come from rnf_ip_tb (they resolve in the bind target's
+// scope), so the flit ports match the DUT at every CHIE_DATA_WIDTH_PARAM.
+bind rnf_ip_tb rnf_coverage #(
+    .CHIE_REQ_ADDR_WIDTH_PARAM (CHIE_REQ_ADDR_WIDTH_PARAM),
+    .CHIE_SNP_ADDR_WIDTH_PARAM (CHIE_SNP_ADDR_WIDTH_PARAM),
+    .CHIE_NID_WIDTH_PARAM      (CHIE_NID_WIDTH_PARAM),
+    .CHIE_DATA_WIDTH_PARAM     (CHIE_DATA_WIDTH_PARAM),
+    .CHIE_BE_WIDTH_PARAM       (CHIE_BE_WIDTH_PARAM)
+) u_rnf_cov (
     .clk        (clk),
     .rst_n      (rst_n),
     .RXSNPFLITV (rxsnpflitv),
@@ -48,7 +56,8 @@ bind rnf_ip_tb rnf_coverage u_rnf_cov (
     // L1 state probe -- see the port comments in rnf_coverage.sv.  The
     // path used to be hard-coded inside that module, which made it
     // bindable to this testbench only.
-    .probe_l1_state (u_dut.l15.pipeline.tagcheck_state_s2),
-    .probe_l1_val   (u_dut.l15.pipeline.val_s2),
-    .probe_reqtype  (u_dut.l15.pipeline.predecode_reqtype_s2)
+    .probe_l1_state (u_dut.rnf_cache.pipeline.tagcheck_state_s2),
+    .probe_l1_val   (u_dut.rnf_cache.pipeline.val_s2),
+    .probe_l1_addr  (u_dut.rnf_cache.pipeline.address_s2),
+    .probe_reqtype  (u_dut.rnf_cache.pipeline.predecode_reqtype_s2)
 );

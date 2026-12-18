@@ -39,13 +39,16 @@ Requires rumur on $PATH (or override via RUMUR env var).
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL = os.path.join(HERE, "hnf_fsm.m")
-RUMUR = os.environ.get("RUMUR", "/home/dmk/fedora/rumur/build/rumur/rumur")
+# $RUMUR, else rumur on $PATH, else the original developer install.
+RUMUR = (os.environ.get("RUMUR") or shutil.which("rumur")
+         or "/home/dmk/fedora/rumur/build/rumur/rumur")
 
 
 def emit_state_dump(label, indent="  "):

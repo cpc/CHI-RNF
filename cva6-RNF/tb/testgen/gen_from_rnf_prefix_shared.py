@@ -251,6 +251,8 @@ def main():
     ap.add_argument("--min-group-size", type=int, default=MIN_GROUP_SIZE,
                     help=f"minimum tails per hub to warrant a batch "
                          f"(smaller groups emit standalone; default {MIN_GROUP_SIZE})")
+    ap.add_argument("--outdir", default=VEC_DIR,
+                    help="write the vectors here instead of vectors_rnf_prefix_shared/")
     args = ap.parse_args()
 
     states, edges = extract_rnf_graph()
@@ -291,10 +293,10 @@ def main():
               f"{prefix_savings}")
         print(f"Compression ratio (prefix edges only):     "
               f"{total_prefix_len_current / max(1, total_prefix_len_batched):.2f}×")
-        print(f"Output dir: {VEC_DIR}")
+        print(f"Output dir: {args.outdir}")
 
     if args.vectors:
-        stats = emit_prefix_shared(adj, initial,
+        stats = emit_prefix_shared(adj, initial, out_dir=args.outdir,
                                    min_group_size=args.min_group_size)
         print(f"\nEmitted:")
         print(f"  hub batches:        {stats['hub_batches']}")

@@ -205,6 +205,40 @@ module tb_chi_system;
   logic [IPC_DAT_W-1:0]                    dat_rx_latch;
   logic                                    dat_rx_busy;
   logic [$clog2(BEATS_PER_LINE+1)-1:0]     dat_rx_beat_idx;
+  logic [$clog2(BEATS_PER_LINE+1)-1:0]     dat_rx_beat_last;   // last beat to emit
+
+  // ── Sub-line transfers (CHI: the beat count follows Size, not the line) ──
+  // The IPC side always carries a whole 64-byte line; the RTL side must see
+  // only the beats that hold the transfer's bytes when Size < 64B:
+  //   RX  CompData / DataSepResp for ReadNoSnp < 64B and Atomic* requests
+  //   TX  NonCopyBackWrData for WriteNoSnpPtl and Atomic* (the RN-F sends
+  //       only those beats, so waiting for the whole line never completes)
+  // req_tab:  {RN-F nid, TxnID} -> request opcode/size/addr[5:0] (from TXREQ)
+  // wdat_tab: {RN-F nid, DBID}  -> beats the write data spans    (from DBIDResp)
+  // At BEATS_PER_LINE = 1 every mask is 1'b1, i.e. the full-line behaviour.
+  typedef struct packed { logic [6:0] opcode; logic [2:0] size; logic [5:0] addr; } req_info_s;
+  req_info_s                 req_tab  [logic [18:0]];
+  logic [BEATS_PER_LINE-1:0] wdat_tab [logic [18:0]];
+  // Link credits for beats the adapter does not pass on: the bridge charges
+  // (RX) or refunds (TX) a whole line of beats per IPC flit, except that it
+  // refunds one credit for a NonCopyBackWrData flit.  These counters return
+  // the difference, one pulse per cycle on the otherwise idle lcrdv wire.
+  int unsigned               rx_extra_crd, tx_extra_crd;
+  logic                      rx_extra_pulse, tx_extra_pulse;
+  logic                      ipc_txdat_lcrdv;   // bridge -> ICN DAT credits
+
+  // Beats (as a BEATS_PER_LINE mask) that hold a transfer of 2^size bytes at
+  // addr[5:0]; wdata: the request's outbound data (AtomicCompare: 2 x Size).
+  function automatic logic [BEATS_PER_LINE-1:0] beat_mask(req_info_s r, bit wdata);
+      int bytes = 1 << r.size;
+      int bb    = CHIE_DATA_WIDTH_PARAM / 8;
+      int first, n;
+      if (wdata && r.opcode == `CHIE_ATOMICCOMPARE) bytes *= 2;
+      if (bytes >= 64) return '1;
+      first = (int'(r.addr) & ~(bytes - 1)) / bb;
+      n     = (bytes + bb - 1) / bb;
+      return ((BEATS_PER_LINE'(1) << n) - 1) << first;
+  endfunction
 
   // ── ICN SNF port tie-off (gem5 is memory; SNF never gets traffic) ───────
   logic icn_snf_rxreqflitv, icn_snf_rxdatflitv;
@@ -526,6 +560,24 @@ module tb_chi_system;
     assign ipc_txreq_flitv    = icn_hnf_rxreqflitv;
     assign ipc_txreq_flitpend = icn_hnf_rxreqpend;
 
+    // Request and DBID bookkeeping for sub-line transfers (see req_tab).
+    // RTL REQ: srcid[17:11] txnid[29:18] opcode[56:50] size[59:57] addr[103:60]
+    // RTL RSP (to the RN-F): tgtid[10:4] txnid[29:18] opcode[34:30] dbid[57:46]
+    // Blocking writes (Questa has no NBA to associative-array elements); an
+    // entry is always written many cycles before the flit that reads it.
+    always @(posedge clk) begin : subline_track
+        if (icn_hnf_rxreqflitv)
+            req_tab[{icn_hnf_rxreqflit[17:11], icn_hnf_rxreqflit[29:18]}] =
+                '{opcode: icn_hnf_rxreqflit[56:50], size: icn_hnf_rxreqflit[59:57],
+                  addr: icn_hnf_rxreqflit[65:60]};
+        if (hnf_txrspflitv && hnf_txrspflit[34:30] inside
+                {`CHIE_DBIDRESP, `CHIE_COMPDBIDRESP, `CHIE_DBIDRESPORD}) begin
+            automatic logic [18:0] rk = {hnf_txrspflit[10:4], hnf_txrspflit[29:18]};
+            wdat_tab[{hnf_txrspflit[10:4], hnf_txrspflit[57:46]}] =
+                req_tab.exists(rk) ? beat_mask(req_tab[rk], 1'b1) : '1;
+        end
+    end
+
     // ── RSP: ICN 65b RTL → IPC 64b ───────────────────────────────────────────
     always_comb begin : rsp_rtl2ipc
         ipc_txrsp_flit        = '0;
@@ -558,6 +610,7 @@ module tb_chi_system;
             dat_tx_valids        <= '0;
             dat_tx_assembled     <= '0;
             dat_tx_assembled_vld <= 1'b0;
+            tx_extra_crd         <= 0;
             for (int i = 0; i < DAT_TX_BUF_DEPTH; i++) begin
                 dat_tx_first_hdr[i] <= '0;
                 dat_tx_data[i]      <= '0;
@@ -567,6 +620,7 @@ module tb_chi_system;
             end
         end else begin
             dat_tx_assembled_vld <= 1'b0;
+            tx_extra_crd <= tx_extra_crd - tx_extra_pulse;
             if (icn_hnf_rxdatflitv) begin
                 automatic logic [18:0] key      = {icn_hnf_rxdatflit[17:11],
                                                    icn_hnf_rxdatflit[29:18]};
@@ -576,6 +630,12 @@ module tb_chi_system;
                 automatic logic [511:0] data_full;
                 automatic logic [63:0]  be_full;
                 automatic logic [BEATS_PER_LINE-1:0] mask_after;
+                // NonCopyBackWrData carries only the beats its request's
+                // Size covers (TxnID = the DBID the HN-F gave); every other
+                // data opcode is a whole line.
+                automatic bit ncb = (icn_hnf_rxdatflit[40:37] == `CHIE_NONCOPYBACKWRDATA);
+                automatic logic [BEATS_PER_LINE-1:0] exp_mask =
+                    (ncb && wdat_tab.exists(key)) ? wdat_tab[key] : '1;
                 // DIAGNOSTIC: every DAT beat the adapter takes from the ICN HN-F
                 // port.  op[40:37], txn[29:18], srcid[17:11].  Lets us confirm the
                 // SnpRespData is received here and compare against the emit/bridge.
@@ -615,8 +675,8 @@ module tb_chi_system;
                     dat_tx_data[slot]  <= data_full;
                     dat_tx_be[slot]    <= be_full;
                     dat_tx_masks[slot] <= mask_after;
-                    // If the whole line has been assembled, emit and free the slot.
-                    if (&mask_after) begin
+                    // Once every expected beat is in, emit and free the slot.
+                    if ((mask_after & exp_mask) == exp_mask) begin
                         // Header source: dat_tx_first_hdr[slot] is written with a
                         // non-blocking assign on the FIRST beat, so it is NOT yet
                         // visible in the same cycle.  At BEATS_PER_LINE=1 the first
@@ -627,6 +687,13 @@ module tb_chi_system;
                         automatic logic [`CHIE_DAT_FLIT_WIDTH-1:0] hdr =
                             (!dat_tx_valids[slot]) ? icn_hnf_rxdatflit
                                                    : dat_tx_first_hdr[slot];
+                        // The bridge refunds one link credit for an NCBWrData
+                        // flit; the ICN spent one per beat.
+                        if (ncb) begin
+                            tx_extra_crd <= tx_extra_crd - tx_extra_pulse
+                                            + $countones(exp_mask) - 1;
+                            wdat_tab.delete(key);
+                        end
                         dat_tx_valids[slot]       <= 1'b0;
                         dat_tx_masks[slot]        <= '0;
                         dat_tx_assembled          <= '0;
@@ -662,7 +729,10 @@ module tb_chi_system;
     assign ipc_txdat_flit     = dat_tx_assembled;
     assign ipc_txdat_flitv    = dat_tx_assembled_vld;
     assign ipc_txdat_flitpend = dat_tx_assembled_vld;
-    // hnf_rxdatlcrdv driven by u_gem5_ipc.txdat_lcrdv port connection
+    // ICN DAT credits: the bridge's (u_gem5_ipc.txdat_lcrdv) plus the refunds
+    // for NCBWrData beats beyond the first.
+    assign tx_extra_pulse = (tx_extra_crd != 0) && !ipc_txdat_lcrdv;
+    assign hnf_rxdatlcrdv = ipc_txdat_lcrdv | tx_extra_pulse;
 
     // ── RSP: IPC 56b → ICN 65b RTL ───────────────────────────────────────────
     always_comb begin : rsp_ipc2rtl
@@ -692,20 +762,38 @@ module tb_chi_system;
     // full 512b line is delivered in a single 512b RTL beat.
     always_ff @(posedge clk or negedge rst_n) begin : dat_rx_sm
         if (!rst_n) begin
-            dat_rx_busy     <= 1'b0;
-            dat_rx_beat_idx <= '0;
-            dat_rx_latch    <= '0;
-            hnf_txdatflitv  <= 1'b0;
-            hnf_txdatpend   <= 1'b0;
-            hnf_txdatflit   <= '0;
+            dat_rx_busy      <= 1'b0;
+            dat_rx_beat_idx  <= '0;
+            dat_rx_beat_last <= '0;
+            dat_rx_latch     <= '0;
+            hnf_txdatflitv   <= 1'b0;
+            hnf_txdatpend    <= 1'b0;
+            hnf_txdatflit    <= '0;
+            rx_extra_crd     <= 0;
         end else begin
             hnf_txdatflitv <= 1'b0;
             hnf_txdatpend  <= 1'b0;
+            rx_extra_crd   <= rx_extra_crd - rx_extra_pulse;
             if (!dat_rx_busy) begin
                 if (ipc_rxdat_flitv) begin
-                    dat_rx_latch    <= ipc_rxdat_flit;
-                    dat_rx_beat_idx <= '0;
-                    dat_rx_busy     <= 1'b1;
+                    // CompData / DataSepResp to a request smaller than a line
+                    // (ReadNoSnp < 64B, Atomic*): only the beats holding its
+                    // bytes, with their own DataID.  Key = {TgtID, TxnID}.
+                    automatic logic [18:0] rk = {ipc_rxdat_flit[10:4], ipc_rxdat_flit[60:49]};
+                    automatic bit rdata = ipc_rxdat_flit[21:18] inside
+                                          {`CHIE_COMPDATA, `CHIE_DATASEPRESP};
+                    automatic logic [BEATS_PER_LINE-1:0] m =
+                        (rdata && req_tab.exists(rk)) ? beat_mask(req_tab[rk], 1'b0) : '1;
+                    automatic int first = 0, last = 0;
+                    for (int i = BEATS_PER_LINE - 1; i >= 0; i--) if (m[i]) first = i;
+                    for (int i = 0; i < BEATS_PER_LINE; i++)      if (m[i]) last  = i;
+                    dat_rx_latch     <= ipc_rxdat_flit;
+                    dat_rx_beat_idx  <= first;
+                    dat_rx_beat_last <= last;
+                    dat_rx_busy      <= 1'b1;
+                    // The bridge took BEATS_PER_LINE credits for this flit.
+                    rx_extra_crd <= rx_extra_crd - rx_extra_pulse
+                                    + BEATS_PER_LINE - $countones(m);
                 end
             end else begin
                 // Drive one RTL beat this cycle.  Header fields come from
@@ -735,7 +823,7 @@ module tb_chi_system;
                 for (int b = 0; b < IPC_BEAT_DATA_BITS; b++)
                     hnf_txdatflit[RTL_DAT_DATA_LSB + b] <=
                         dat_rx_latch[133 + dat_rx_beat_idx*IPC_BEAT_DATA_BITS + b];
-                if (dat_rx_beat_idx == BEATS_PER_LINE - 1) begin
+                if (dat_rx_beat_idx == dat_rx_beat_last) begin
                     dat_rx_busy     <= 1'b0;
                     dat_rx_beat_idx <= '0;
                 end else begin
@@ -744,7 +832,9 @@ module tb_chi_system;
             end
         end
     end
-    assign ipc_rxdat_lcrdv = hnf_txdatlcrdv;
+    // RN-F DAT credits to the bridge, plus one per beat not passed on.
+    assign rx_extra_pulse  = (rx_extra_crd != 0) && !hnf_txdatlcrdv;
+    assign ipc_rxdat_lcrdv = hnf_txdatlcrdv | rx_extra_pulse;
 
     // ── SNP: IPC 102b (SCC format) → ICN 92b RTL ────────────────────────────
     // SCC chi_flit_pack.hh layout (chi_flit_cfg: ADDR_W=44, NODEID_W=7):
@@ -800,7 +890,7 @@ module tb_chi_system;
         .txdat_flitv    (ipc_txdat_flitv),
         .txdat_flitpend (ipc_txdat_flitpend),
         .txdat_flit     (ipc_txdat_flit),
-        .txdat_lcrdv    (hnf_rxdatlcrdv),   // IPC→ICN: credits for DAT channel
+        .txdat_lcrdv    (ipc_txdat_lcrdv),  // IPC→ICN: credits for DAT channel (+ refunds → hnf_rxdatlcrdv)
 
         .rxrsp_flitv    (ipc_rxrsp_flitv),
         .rxrsp_flitpend (ipc_rxrsp_flitpend),
@@ -1095,7 +1185,8 @@ module tb_chi_system;
     repeat (2000) @(posedge clk);
     program_load_done = 1'b1;
     $display("TB: gem5 co-sim mode -- memory loaded by gem5, L1.5 BIST clear complete, starting RNF");
-    while(1);
+    // (no trailing while(1): a zero-delay infinite loop hangs the simulator
+    //  once vopt can no longer optimise it away, e.g. with +cover)
   end
 
 

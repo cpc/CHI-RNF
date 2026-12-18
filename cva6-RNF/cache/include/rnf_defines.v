@@ -65,7 +65,7 @@
 `define RNF_LCRD_RXRSP_CNT_RANGE             3:0
 `define RNF_LCRD_RXRSP_CNT_MSB               3
 `define RNF_LCRD_RXRSP_CNT_LSB               0
-`define RNF_LCRD_RXRSP_MAX_VALUE             1
+`define RNF_LCRD_RXRSP_MAX_VALUE             2
 `define RNF_LCRD_RXRSP_CNT_LIMIT             2**`RNF_LCRD_RXRSP_CNT_WIDTH-1-`RNF_LCRD_RXRSP_MAX_VALUE
 
 
@@ -77,7 +77,7 @@
 `define RNF_LCRD_RXSNP_CNT_RANGE             3:0
 `define RNF_LCRD_RXSNP_CNT_MSB               3
 `define RNF_LCRD_RXSNP_CNT_LSB               0
-`define RNF_LCRD_RXSNP_MAX_VALUE             1
+`define RNF_LCRD_RXSNP_MAX_VALUE             2
 `define RNF_LCRD_RXSNP_CNT_LIMIT             2**`RNF_LCRD_RXSNP_CNT_WIDTH-1-`RNF_LCRD_RXSNP_MAX_VALUE
 
 
@@ -93,7 +93,7 @@
 `define RNF_LCRD_RXDAT_CNT_RANGE             3:0
 `define RNF_LCRD_RXDAT_CNT_MSB               3
 `define RNF_LCRD_RXDAT_CNT_LSB               0
-`define RNF_LCRD_RXDAT_MAX_VALUE             8  // 2 x 2 (2 DAT flits per msg, 2 store-req-entries in l15)
+`define RNF_LCRD_RXDAT_MAX_VALUE             4
 `define RNF_LCRD_RXDAT_CNT_LIMIT             2**`RNF_LCRD_RXDAT_CNT_WIDTH-1-`RNF_LCRD_RXDAT_MAX_VALUE
 
 `define RNF_QOS_CLASS_WIDTH                    3

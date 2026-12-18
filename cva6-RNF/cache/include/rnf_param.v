@@ -50,9 +50,9 @@
     parameter XP_LCRD_NUM_PARAM             = 15,    \
     parameter CACHED_REGION_BASE            = 'h80000000,\
     parameter CACHED_REGION_SIZE            = 'h80000, \
-    parameter BOOT_REGION_BASE              = 'hFFF1010000,\
+    parameter BOOT_REGION_BASE              = 64'hFFF1010000,\
     parameter BOOT_REGION_SIZE              = 'h10000, \
-    parameter IO_REGION_BASE                = 'hFFF1000000,\
+    parameter IO_REGION_BASE                = 64'hFFF1000000,\
     parameter IO_REGION_SIZE                = 'h1000, \
     parameter RNF_NID                       = 0)
 
